@@ -66,18 +66,19 @@ The MVP is complete when 1–3 pilot colleges can independently onboard, run liv
 
 | Domain | Included in MVP (v1.0) |
 | :--- | :--- |
-| **Platform & Tenancy** | Super Admin manual/assisted tenant creation, tenant slug routing (`app.campusos.app/{slug}`), tenant suspension, basic plan quotas (max events/clubs/storage), College Admin invite onboarding. |
-| **Auth & Onboarding** | Email + Password, Google OAuth, Passwordless Email OTP / verification, password reset, domain-based auto-join (e.g., `@oakridge.edu`) + invite-link onboarding for non-institutional student emails. |
-| **Campus Organization** | College profile settings; Department CRUD; Club CRUD (open or approval-based membership); Club member roster management; Scoped role assignments (`College Admin`, `Club Admin`, `Event Organizer`). |
-| **Events & Registration** | Single-track event creation (in-person venue or online URL), cover banner upload, capacity limits, registration open/close timestamps, visibility (`COLLEGE_WIDE` or `CLUB_MEMBERS_ONLY`), free registration with atomic seat locking, student cancellation, CSV roster export. |
+| **Platform & Tenancy** | Super Admin manual/assisted tenant creation, tenant slug routing (`app.campusos.app/{slug}`), tenant suspension, soft DB plan limits, College Admin invite onboarding. |
+| **Auth & Onboarding** | Email + Password, Google OAuth, Email OTP verification & password reset, verified-email domain auto-join (e.g., `@oakridge.edu`) + invite-link onboarding for non-institutional student emails. |
+| **Campus Organization** | College profile settings & logo; Club CRUD with `department_tag` grouping (`OPEN` club membership in MVP + Admin add/remove roster); Scoped role assignments (`College Admin`, `Club Admin`, `Event Organizer`). |
+| **Events & Registration** | Single-track event creation (Markdown description, venue/online URL, cover banner, capacity limits, registration window, `COLLEGE_WIDE` vs. `CLUB_MEMBERS_ONLY`), free registration with atomic seat locking, student cancellation, CSV roster export. |
 | **QR Attendance** | Automatic signed QR ticket pass on registration (email + web portal), mobile-browser camera QR scanner for organizers, instant check-in validation (valid / duplicate / invalid / wrong-event), manual ticket-code / student lookup check-in, live headcount counter. |
-| **Certificates** | Standardized CampusOS PDF certificate template parameterized with college logo, college name, club/department name, event title, recipient name, date, and organizer signatory name/title; async batch issuance for `CHECKED_IN` attendees; embedded verification QR; public `/verify/{code}` portal; certificate revocation. |
-| **Notifications** | Transactional emails via queue: account verification, registration confirmation with QR pass, certificate issued notification with download/verify link. |
-| **Analytics** | Pre-aggregated & cached metrics for College Admin (total students, active clubs, events run, registration-to-attendance rate, top clubs) and Club Admin (club growth, event turnout rate). |
+| **Certificates** | Standardized CampusOS PDF certificate template parameterized with college logo, college name, club/department tag, event title, recipient name, date, and signatory text; transactional-outbox async batch issuance for `CHECKED_IN` attendees; frozen JSON snapshot + `HMAC-SHA256` integrity seal + 128-bit CSPRNG code; public `/verify/{code}` portal; certificate revocation. |
+| **Notifications** | Reliable outbox-backed emails via BullMQ: email verification OTP, registration confirmation with QR pass, certificate issued notification with download/verify link. |
+| **Analytics** | Lightweight cached KPI summary cards + CSV export for College Admin (total students, active clubs, events run, overall turnout %) and Club Admin (member count, event turnout %). |
 | **Audit & Compliance** | Audit trail for privileged actions (tenant changes, role assignments, manual check-in overrides, certificate issuance/revocation). |
 
-### 3.2 Future Scope — Phase 2 (Growth & Campus Engagement)
-*Explicitly excluded from v1.0 codebase and schema complexity until pilot feedback validates demand:*
+### 3.2 Future Scope — Phase 1.1 Fast-Follow & Phase 2 (Growth & Campus Engagement)
+*Explicitly excluded from the 16-week Pilot MVP codebase and UI complexity until pilot feedback validates demand:*
+- **Fast-Follow Polish (MVP+1, Weeks 17–20):** Club join approval queues (`APPROVAL_REQUIRED` workflow), dedicated Department hierarchy CRUD & department-scoped admin views, interactive Recharts time-series analytics dashboards & club leaderboards, automated self-serve tenant quota enforcement UI.
 - **Custom Registration Form Builder:** Dynamic JSON-schema custom fields per event (T-shirt size, dietary restrictions, GitHub URL).
 - **Waitlist & Auto-Promotion:** FIFO queue when capacity fills, automatically promoting and notifying waitlisted students upon cancellation.
 - **Anti-Screenshot & Offline Gate Mode:** Rotating 30-second TOTP dynamic QR codes + IndexedDB offline gate check-in sync for low-connectivity basements/auditoriums.
@@ -113,24 +114,23 @@ The MVP is complete when 1–3 pilot colleges can independently onboard, run liv
 1. **Initial Campus Setup:**
    - Clicks onboarding invite link, sets credentials / signs in with Google, lands in `/oakridge/admin`.
    - Uploads college logo, configures college tagline/colors, verifies allowed email domain (`oakridge.edu`), and enables/disables open student self-signup by domain vs. invite-only.
-2. **Structure Departments & Clubs:**
-   - Creates academic departments (`Computer Science`, `Mechanical Engineering`, `Cultural Council`).
-   - Creates clubs under departments or as independent student bodies (`Robotics Club`, `Literary Society`), sets membership policy (`OPEN` vs. `APPROVAL_REQUIRED`), and assigns initial `Club Admin` users (sending invite if user hasn't registered yet).
+2. **Structure Clubs & Department Tags:**
+   - Creates clubs tagged by academic department (`Computer Science`, `Mechanical Engineering`, `Cultural Council`) with open student join in MVP (`APPROVAL_REQUIRED` added in MVP+1), and assigns initial `Club Admin` users (sending invite if user hasn't registered yet).
 3. **Monitor Institutional Engagement:**
-   - Opens College Analytics Dashboard; inspects semester metrics (total active students, events held, overall registration-to-attendance turnout %, top 5 most active clubs, and recent audit activity).
+   - Opens College Summary Dashboard; inspects core campus metrics (total active students, active clubs, events held, overall registration-to-attendance turnout %) and exports summary CSVs.
 
 ### 4.3 Club Admin Journeys
 1. **Manage Club Identity & Membership Roster:**
    - Switches to `/oakridge/clubs/robotics-club/manage`.
-   - Updates club description, banner, and social/contact links.
-   - Reviews pending student join requests (if approval-based) and approves/declines in batch; promotes active senior members to `Event Organizer` for the club or specific events.
+   - Updates club description, logo/banner, and social/contact links.
+   - Views member roster, removes inactive/ineligible members if needed, and promotes active senior members to `Event Organizer` for the club or specific events. *(Pending-request approval queues follow in MVP+1.)*
 2. **Oversee Club Events & Issue Certificates:**
    - Creates a club event (e.g., *Intro to ROS2 Workshop*) or reviews an event drafted by an assigned Event Organizer.
    - After event completion, reviews the checked-in attendee list and triggers batch certificate generation; revokes an erroneously issued certificate if a student left early or falsified attendance.
 
 ### 4.4 Event Organizer Journeys
 1. **Create & Publish an Event:**
-   - Opens organizer workspace, creates event: title, rich-text description, banner image, category (`Workshop`, `Hackathon`, `Seminar`, `Cultural`), date/time + timezone, venue (`Auditorium B`), capacity (`120`), registration cutoff, and visibility (`COLLEGE_WIDE` vs. `CLUB_MEMBERS_ONLY`).
+   - Opens organizer workspace, creates event: title, Markdown description, banner image, category (`Workshop`, `Hackathon`, `Seminar`, `Cultural`), date/time + timezone, venue (`Auditorium B`), capacity (`120`), registration cutoff, and visibility (`COLLEGE_WIDE` vs. `CLUB_MEMBERS_ONLY`).
    - Saves as `DRAFT` to preview, then clicks `Publish`—event immediately appears in the college discovery feed.
 2. **Run Gate Check-In (Live Event Day):**
    - Opens mobile browser on phone/tablet, navigates to Event -> `Gate Scanner`, grants camera permission.
@@ -152,12 +152,12 @@ The MVP is complete when 1–3 pilot colleges can independently onboard, run liv
    - Arrives at venue, opens QR pass on phone (bright screen mode), gets scanned in <1 second.
 3. **Track Participation & Share Credentials:**
    - After the event, receives an email *"Your certificate is ready"*.
-   - Visits `My Participation -> Certificates`, downloads the official PDF certificate, and copies the public verification URL (`campusos.app/verify/CMP-2026-9A4F2B`) onto LinkedIn or their resume.
+   - Visits `My Participation -> Certificates`, downloads the official PDF certificate, and copies the public verification URL (`campusos.app/verify/CMP-2026-4K9M2P7X8Q3R6N1V5T2H`) onto LinkedIn or their resume.
 
 ### 4.6 Public Verifier Journey
 1. **Verify Certificate Authenticity:**
    - Recruiter clicks the LinkedIn credential link or scans the QR code on a student's PDF certificate.
-   - Lands on `campusos.app/verify/CMP-2026-9A4F2B` (zero login required).
+   - Lands on `campusos.app/verify/CMP-2026-4K9M2P7X8Q3R6N1V5T2H` (zero login required).
    - Sees verified badge (`VALID` or `REVOKED`), Student Full Name, Issuing College Name + Logo, Organizing Club/Department, Event Title, Event Date, Issuance Timestamp, and Certificate ID—without exposing student email, phone, or internal IDs.
 
 ---
@@ -168,7 +168,7 @@ The MVP is complete when 1–3 pilot colleges can independently onboard, run liv
 | ID | Requirement | Priority | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
 | `FR-AUTH-01` | Support email/password registration, Google OAuth, and email verification/password reset. | MVP | Users can register, verify email via OTP/link, reset forgotten passwords, and sign in via Google within one unified identity table. |
-| `FR-AUTH-02` | Support tenant-scoped domain auto-enrollment and invite links. | MVP | If a tenant configures `@oakridge.edu`, verified Google/email signups with that domain automatically get `Student` membership in `oakridge`. Non-matching emails require a valid tenant invite token. |
+| `FR-AUTH-02` | Support verified-email tenant domain auto-enrollment and invite links. | MVP | Only accounts with `email_verified = true` auto-join a tenant on exact lowercase domain match (`@oakridge.edu`); Google OAuth invalidates unverified password stubs before linking; non-institutional emails require a valid tenant invite token; suspended memberships are never auto-reactivated. |
 | `FR-AUTH-03` | Single user identity supports multi-context role switching within a tenant. | MVP | A user who is `Student` + `Club Admin` + `Event Organizer` accesses all authorized dashboards without re-authenticating or maintaining multiple accounts. |
 | `FR-AUTH-04` | Session management with secure logout and token revocation. | MVP | Logout invalidates session in Redis/DB immediately; password reset revokes all active sessions. |
 
@@ -177,13 +177,13 @@ The MVP is complete when 1–3 pilot colleges can independently onboard, run liv
 | :--- | :--- | :--- | :--- |
 | `FR-TEN-01` | Super Admin can create, configure, suspend, and reactivate college tenants. | MVP | Creating a tenant reserves a globally unique URL slug (`^[a-z0-9-]+$`), sets status `ACTIVE`, and generates an onboarding invite for the initial College Admin. |
 | `FR-TEN-02` | Strict logical data isolation across all tenant-owned data. | MVP | No user in Tenant A can view, enumerate, mutate, or reference clubs, events, users, registrations, or analytics belonging to Tenant B. |
-| `FR-TEN-03` | Tenant quota enforcement (plan limits). | MVP | Tenants track active plan limits (e.g., max clubs, max events/month, storage); exceeding limits returns clear upgrade/limit messages rather than failing silently. |
+| `FR-TEN-03` | Soft tenant plan quotas with Super Admin visibility. | MVP | Tenants persist plan tier and soft limits in DB; Super Admin views usage vs. limits (automated self-serve enforcement UI deferred to MVP+1). |
 
-### 5.3 Campus Organization: Departments & Clubs (`FR-ORG`)
+### 5.3 Campus Organization: Clubs & Rosters (`FR-ORG`)
 | ID | Requirement | Priority | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| `FR-ORG-01` | College Admin can CRUD academic Departments and Clubs and assign Club Admins. | MVP | Departments and Clubs belong strictly to one tenant; slug uniqueness is enforced per tenant (`(tenant_id, slug)`). |
-| `FR-ORG-02` | Club membership policies (`OPEN` vs. `APPROVAL_REQUIRED`). | MVP | `OPEN` clubs enroll students immediately; `APPROVAL_REQUIRED` places students in `PENDING` until a Club Admin approves or rejects. |
+| `FR-ORG-01` | College Admin can CRUD Clubs (with `department_tag`) and assign Club Admins. | MVP | Clubs belong strictly to one tenant; slug uniqueness is enforced per tenant (`(tenant_id, slug)`). |
+| `FR-ORG-02` | Open club join in MVP; approval-based membership queues in Fast-Follow. | MVP / P1.1 | MVP clubs support immediate `OPEN` student enrollment and Admin roster removal; `APPROVAL_REQUIRED` queues ship in MVP+1 without breaking schema. |
 | `FR-ORG-03` | Scoped Organizer delegation. | MVP | College Admin or Club Admin can assign/revoke `Event Organizer` permissions for a club or specific event to any active tenant member. |
 
 ### 5.4 Event Lifecycle & Registration (`FR-EVT`)
@@ -207,16 +207,16 @@ The MVP is complete when 1–3 pilot colleges can independently onboard, run liv
 | ID | Requirement | Priority | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
 | `FR-CERT-01` | Eligibility-gated certificate issuance. | MVP | Certificates can only be generated for registrations with verified `CHECKED_IN` attendance (unless explicitly overridden by College Admin, logged in audit). |
-| `FR-CERT-02` | Asynchronous PDF generation and durable object storage. | MVP | Batch issuance for 500 attendees returns `202 Accepted` immediately, renders PDFs asynchronously via BullMQ worker, stores in Cloudflare R2, and emails recipients upon completion. |
-| `FR-CERT-03` | Globally unique verification code & public verification endpoint. | MVP | Every certificate has a collision-resistant unguessable verification code (e.g., `CMP-2026-XXXXXXXX`) and SHA-256 payload digest; `/verify/{code}` displays `VALID` or `REVOKED` status with zero student PII leakage. |
-| `FR-CERT-04` | Certificate revocation and re-issuance. | MVP | Club Admin or College Admin can revoke a certificate with a reason; `/verify/{code}` immediately reflects `REVOKED` status and revocation reason category. |
+| `FR-CERT-02` | Transactional-outbox async PDF generation and durable object storage. | MVP | Batch issuance for 500 attendees commits `PENDING` certificates + `OutboxEvent` atomically and returns `202 Accepted`; BullMQ worker renders PDFs idempotently, stores in Cloudflare R2, and sends exactly-once completion emails. |
+| `FR-CERT-03` | 128-bit CSPRNG verification code, frozen snapshot, HMAC seal & public verification endpoint. | MVP | Every certificate has a 128-bit CSPRNG Crockford Base32 code (`CMP-YYYY-<20-char>`), an immutable `snapshot_json`, and a server-keyed `HMAC-SHA256` `integrity_seal`; `/verify/{code}` checks DB status + HMAC seal and exposes zero student PII. |
+| `FR-CERT-04` | Certificate revocation and superseding re-issuance. | MVP | Club Admin or College Admin can revoke a certificate with a reason code; `/verify/{code}` immediately reflects `REVOKED`. Re-issuance revokes the prior record (`superseded_by_id`) and generates a new immutable certificate. |
 
 ### 5.7 Analytics & Reporting (`FR-ANL`)
 | ID | Requirement | Priority | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
 | `FR-ANL-01` | Event-level real-time summary for Organizers. | MVP | Displays total capacity, confirmed registrations, checked-in count, turnout %, and certificates issued. |
-| `FR-ANL-02` | Club-level engagement dashboard for Club Admins. | MVP | Displays member count, event count, average turnout rate, and per-event breakdown over selectable date ranges. |
-| `FR-ANL-03` | College-wide executive dashboard for College Admins. | MVP | Displays active students, total events, campus-wide turnout rate, monthly participation trends, and top clubs ranking (served from Redis cache / indexed aggregates). |
+| `FR-ANL-02` | Club-level summary counters for Club Admins. | MVP | Displays member count, total events, and average turnout rate over selectable date ranges (trend charts in MVP+1). |
+| `FR-ANL-03` | College-wide summary KPI dashboard for College Admins. | MVP | Displays active students, total clubs, total events, campus-wide turnout rate, and CSV summary export (served from Redis cache; time-series charts in MVP+1). |
 
 ---
 

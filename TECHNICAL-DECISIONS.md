@@ -38,9 +38,11 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
   1. *Database-per-Tenant:* Strongest physical isolation, but creates connection-pool fragmentation, high fixed cloud cost per tenant, and painful automated migration orchestration across 100+ databases for a solo developer.
   2. *Schema-per-Tenant (`tenant_slug.events`):* Poor Prisma ergonomics (dynamic `search_path`), degraded PostgreSQL query plan caching, and slow migration rollouts as tenant count grows.
   3. *Shared Schema + Mandatory `tenant_id` + Composite FKs + PostgreSQL RLS:* Single migration (`prisma migrate deploy`), instant zero-cost tenant creation, and defense-in-depth at both ORM and Postgres layers.
-- **Decision:** **Shared Database, Shared Schema** with mandatory `tenant_id`, composite `(tenant_id, id)` foreign keys, Prisma `$extends` enforcement, and PostgreSQL `FORCE ROW LEVEL SECURITY` scoped via transaction-local `set_config('app.current_tenant_id', ..., true)`.
+- **Decision:** **Shared Database, Shared Schema** with mandatory `tenant_id`, composite `(tenant_id, id)` foreign keys, fail-closed Prisma `$extends` enforcement, and PostgreSQL `FORCE ROW LEVEL SECURITY` executed strictly under transaction-local `SELECT set_config('app.current_tenant_id', $1, true)` via a least-privilege non-owner runtime role (`campusos_app`, separate from `campusos_migrator`).
 - **Consequences & Risks:**
-  - *Caveat:* Executing `set_config` on every individual query adds a transaction wrapper overhead in Prisma. We mitigate this by using `withTenantTx` for mutations/sensitive flows alongside Prisma `$extends` mandatory `where.tenantId` filters and non-superuser DB credentials (`campusos_app`) tested in CI.
+  - *Problem Prevented:* Issuing `set_config` outside `$transaction` lets Prisma send the setting and the query on two different pooled connections, causing random empty results or cross-tenant contamination under PgBouncer.
+  - *Solution Mechanics:* Every `tenantDb` operation runs inside `withTenantTx` (storing the active `tx` in `AsyncLocalStorage` so nested calls share one transaction) or is auto-wrapped in a lightweight `$transaction` by `$extends`. Raw SQL (`$queryRaw` only; `*Unsafe` banned via ESLint) is permitted only on `tx`, and BullMQ workers initialize `TenantContext` via `runTenantJob(job)`.
+  - *Trade-off:* Standalone reads pay ~0.5–1ms for a single-query `BEGIN; set_config; SELECT; COMMIT;` round-trip on Railway's private network—negligible against a 200ms p95 budget and far safer than unguarded queries.
   - *Reversibility:* Enterprise tenants requiring dedicated single-tenant DBs in Phase 3 can be supported via a `tenant.connection_tier` router without altering domain services.
 
 ---
@@ -69,8 +71,11 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
 | **Bespoke NestJS Auth** | Free | Native | Total control | High (OAuth PKCE, CSRF, rotation bugs) | Rejected (Security risk) |
 | **Better Auth (in NestJS)** | **Free ($0 MAU)** | **Native (Prisma + Redis + Express/Fastify)** | **Full control, plugin ecosystem** | **Low-Medium** | **Selected** |
 
-- **Decision:** Embed **Better Auth inside NestJS `IdentityAuthModule`**, backed by PostgreSQL (Prisma adapter) and Redis (session cache + auth rate limiting), issuing `Domain=.campusos.app; HttpOnly; Secure; SameSite=Lax` cookies.
-- **Consequences & Risks:** Auth library upgrades must be tracked by the founder; mitigated by pinning versions, keeping `IdentityAuthModule` decoupled behind an internal `AuthUser` abstraction, and avoiding custom cryptographic code.
+- **Decision:** Embed **Better Auth inside NestJS `IdentityAuthModule`**, backed by PostgreSQL (Prisma adapter) and Redis (session cache + auth rate limiting), using an environment-specific cookie matrix: host-only `campusos_dev_session` on `http://localhost` (omitting `Domain` and `Secure`), Next.js server-side proxy for cross-origin `*.vercel.app` PR previews, and `Domain=.campusos.app; HttpOnly; Secure; SameSite=Lax` with isolated cookie names (`campusos_stg_session` vs. `__Secure-campusos_prod_session`) in Staging/Production.
+- **Consequences & Risks:**
+  - *Problem Prevented:* Using `Domain=.campusos.app; Secure` breaks local `localhost` development and `*.vercel.app` PR previews, while sharing one cookie name between Staging and Production lets staging tests overwrite production sessions.
+  - *Institutional Email Safety:* Domain auto-enrollment triggers strictly on `email_verified === true` with exact lowercase domain matching, and Google OAuth invalidates unverified password stubs before linking to prevent pre-hijacking.
+  - *Maintenance Trade-off:* Auth library upgrades must be tracked by the founder; mitigated by pinning versions, isolating Better Auth inside `IdentityAuthModule`, and avoiding custom cryptographic auth code.
 
 ---
 
@@ -142,14 +147,43 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
 
 ---
 
+### ADR-011: PostgreSQL Transactional Outbox + Fast-Path BullMQ Relay over Direct Post-Commit Enqueue or Debezium CDC
+- **Status:** Accepted
+- **Context:** Enqueuing BullMQ jobs after PostgreSQL `COMMIT` creates a dual-write race where process crashes or Redis blips leave confirmed registrations without emails or certificates stuck in `PENDING` permanently.
+- **Options Considered:**
+  1. *Direct `queue.add()` after `COMMIT`:* Fast, but silently drops jobs on transient Redis errors or container restarts between commit and enqueue.
+  2. *Kafka + Debezium WAL CDC:* Industrial-strength outbox streaming, but massive operational overkill for a solo developer on Railway.
+  3. *PostgreSQL `outbox_events` Table + Fast-Path Enqueue + 5s `FOR UPDATE SKIP LOCKED` Relay:* Atomic with the domain write inside `withTenantTx`; uses existing Postgres + BullMQ with zero new infrastructure.
+- **Decision:** Persist `outbox_events` rows inside the domain `withTenantTx` transaction, trigger an immediate best-effort post-commit `queue.add(..., { jobId: idempotencyKey })`, and run a 5-second BullMQ repeatable relay poller (`SELECT ... FOR UPDATE SKIP LOCKED`) plus idempotent worker state checks (`EmailDelivery` & Resend `Idempotency-Key`).
+- **Consequences & Risks:**
+  - *Trade-off:* Adds one lightweight `INSERT` inside registration/issuance transactions and periodic empty poll queries every 5 seconds when idle; eliminates lost jobs and ensures exact-once user-visible notifications without distributed streaming infrastructure.
+
+---
+
+### ADR-012: Database-Backed Verification with HMAC Integrity Seal & 128-bit CSPRNG Code over Unkeyed SHA-256 or Offline-Only Credentials
+- **Status:** Accepted
+- **Context:** Earlier design stored an unkeyed `SHA-256` payload hash alongside a short 8-character code (`CMP-2026-XXXXXXXX`). An unkeyed hash does not prevent database tampering, 32-bit codes invite enumeration/collision attacks, and offline-only cryptographic tokens cannot communicate real-time certificate revocations.
+- **Options Considered:**
+  1. *Offline Asymmetric Verifiable Credentials Only (Ed25519 JWT/QR):* Cannot reflect revocations reliably without maintaining external status lists/CRLs.
+  2. *Plain DB Lookup with Unkeyed SHA-256 & 8-Char Code:* Supports revocation, but short codes are enumerable and live joins to mutable `Event`/`User` rows can retroactively mutate issued certificates.
+  3. *DB-Backed Verification + Frozen `snapshot_json` + Keyed `HMAC-SHA256` (`integrity_seal`) + 128-bit CSPRNG Crockford Base32 Code:* Supports instantaneous revocation, protects against DB column tampering via `timingSafeEqual`, preserves historical issued text, and stops enumeration.
+- **Decision:** Use **Database-Backed Authoritative Verification** backed by an immutable `snapshot_json`, server-keyed `HMAC-SHA256` `integrity_seal`, and **128-bit CSPRNG Crockford Base32** verification codes (`CMP-YYYY-<20-char-Base32>`).
+- **Consequences & Risks:**
+  - *Trade-off:* Public verification depends on CampusOS API availability (mitigated by 60s public HTTP caching on `GET /v1/public/verify/:code` and preserving verified status even if a tenant is suspended). Leaves a clean seam to add `Ed25519` JWS public keys in Phase 3 if external W3C offline verification is demanded.
+
+---
+
 ## 3. Consolidated Risk & Trade-Off Register
 
 | Risk / Trade-Off | Probability | Impact | Mitigation Strategy | Revisit Trigger |
 | :--- | :---: | :---: | :--- | :--- |
-| **ORM forgets `tenantId` or raw SQL bypasses isolation** | Medium | Critical | Fail-closed Prisma `$extends` check + PostgreSQL `FORCE RLS` + Composite `(tenant_id, id)` FKs + CI cross-tenant test suite. | Continuous (every PR) |
-| **Prisma `SET LOCAL` per-query latency overhead** | Low | Medium | Use `withTenantTx` batching; benchmark p95 latency in M6 load tests; keep transactions short without external I/O. | Check-in p95 > 250ms |
+| **ORM forgets `tenantId`, raw SQL bypasses RLS, or pooled `set_config` leaks** | Medium | Critical | Fail-closed Prisma `$extends` auto-tx wrapper + `campusos_app` `NOBYPASSRLS` role + `FORCE RLS` + banned `*Unsafe` raw SQL + Worker `runTenantJob` + CI cross-tenant test suite. | Continuous (every PR) |
+| **Transaction wrapper overhead on high-volume standalone reads** | Low | Medium | Keep `withTenantTx` reuse via `AsyncLocalStorage`; benchmark p95 latency in M6 `k6` load tests; Redis-cache public discovery feeds. | Read API p95 > 200ms |
+| **Dual-write lost BullMQ jobs or duplicate notification emails** | Medium | High | `outbox_events` atomic commit + 5s `SKIP LOCKED` relay + deterministic `jobId` + `EmailDelivery` / Resend `Idempotency-Key`. | Dead-letter / stuck `PENDING` alert > 0 |
+| **Cross-site cookie rejection on localhost or Vercel PR previews** | High | Medium | Environment-scoped cookie matrix (host-only `localhost` in dev, Next.js server proxy for `*.vercel.app` previews, isolated `.campusos.app` cookies for Staging vs Prod). | Auth E2E test failure in Staging/Preview |
+| **Certificate code enumeration or post-issuance text drift** | Low | High | 128-bit CSPRNG Crockford Base32 codes + frozen `snapshot_json` + keyed `HMAC-SHA256` `integrity_seal` verified via `timingSafeEqual`. | Enterprise request for offline W3C JWS verification |
 | **Railway single-node Postgres backup/HA limitation** | Medium | High | Enable automated daily backups + offsite `pg_dump` snapshot job to private R2 bucket; test restore quarterly. | >10 paying colleges or SOC2 requirement -> Migrate DB to AWS RDS / Neon Scale |
 | **Better Auth version churn / breaking changes** | Medium | Medium | Encapsulate inside `IdentityAuthModule`; pin minor versions; test OAuth & cookie flow in staging before upgrade. | Major security/API shift |
 | **QR screenshot sharing at large fests** | Medium | Medium | Display attendee full name + ID prominently on scanner screen for human verification. | College reports abuse -> Enable Phase 2 rotating 30s TOTP QR |
 | **Transactional email domain reputation drops** | High | High | Use dedicated subdomain (`mail.campusos.app`), configure SPF/DKIM/DMARC, keep QR passes visible directly in web UI (`My Tickets`), monitor Resend bounce webhooks. | Bounce rate > 2% |
-| **Solo developer scope bloat / burnout** | High | High | Strict MVP cutline in [PRD.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/PRD.md); timeboxed 1–2 week milestones in [ROADMAP.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/ROADMAP.md). | Any milestone slipping > 1 week triggers feature deferral, not deadline extension |
+| **Solo developer scope bloat / burnout** | High | High | Strict MVP cutline in [PRD.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/PRD.md); postponed non-critical UI in [ROADMAP.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/ROADMAP.md). | Any milestone slipping > 1 week triggers feature deferral, not security cuts |
