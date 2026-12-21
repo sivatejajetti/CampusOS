@@ -1,17 +1,17 @@
 # CampusOS — Entity Relationship Diagram (ERD)
 
-**Document Status:** Phase 1.2 Database Design  
-**Version:** 1.0  
-**Related Documents:** [DATABASE-DESIGN.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/DATABASE-DESIGN.md), [DATA-DICTIONARY.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/DATA-DICTIONARY.md), [ARCHITECTURE.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/ARCHITECTURE.md), [PRD.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/PRD.md)  
+**Document Status:** Phase 1.2 Database Design (Reviewed)  
+**Version:** 1.1  
+**Related Documents:** [DATABASE-DESIGN.md](./DATABASE-DESIGN.md), [DATA-DICTIONARY.md](./DATA-DICTIONARY.md), [ARCHITECTURE.md](./ARCHITECTURE.md), [PRD.md](./PRD.md)  
 
 ---
 
 ## 1. Schema Scope Legend
 
-CampusOS partitions **17 relational tables** into two strict security zones:
+CampusOS partitions **18 relational tables** into two strict security zones:
 
-- **Global / Platform-Level Tables (5 tables):** `tenants`, `users`, `auth_accounts`, `auth_sessions`, `auth_verifications`. No `tenant_id` discriminator; managed by `PlatformAdminModule`, `IdentityAuthModule`, and `TenancyModule` (slug/domain resolution).
-- **Tenant-Scoped Tables (12 tables):** `tenant_invites`, `tenant_memberships`, `clubs`, `club_memberships`, `events`, `event_staff`, `registrations`, `attendance_records`, `certificates`, `outbox_events`, `email_deliveries`, `audit_logs`. Every table enforces `FORCE ROW LEVEL SECURITY` scoped by `tenant_id` and uses composite `(tenant_id, ...)` foreign keys to make cross-tenant links impossible at the PostgreSQL constraint layer.
+- **Global / Platform-Level Tables (6 tables):** `tenants`, `users`, `auth_accounts`, `auth_sessions`, `auth_verifications`, `platform_audit_logs`. No `tenant_id` RLS isolation; isolated at the application layer inside `PlatformAdminModule`, `IdentityAuthModule`, and `TenancyModule` (`platformDb`), with `platform_audit_logs` restricted to append-only (`SELECT, INSERT`).
+- **Tenant-Scoped Tables (12 tables):** `tenant_invites`, `tenant_memberships`, `clubs`, `club_memberships`, `events`, `event_staff`, `registrations`, `attendance_records`, `certificates`, `outbox_events`, `email_deliveries`, `audit_logs`. Every single tenant-scoped table enforces **`tenant_id uuid NOT NULL`**, **`FORCE ROW LEVEL SECURITY`**, and composite `(tenant_id, ...)` foreign keys.
 
 ---
 
@@ -20,7 +20,7 @@ CampusOS partitions **17 relational tables** into two strict security zones:
 ```mermaid
 erDiagram
     %% =========================================================
-    %% GLOBAL / PLATFORM-LEVEL TABLES (5)
+    %% GLOBAL / PLATFORM-LEVEL TABLES (6)
     %% =========================================================
     TENANTS {
         uuid id PK
@@ -50,7 +50,7 @@ erDiagram
 
     AUTH_ACCOUNTS {
         uuid id PK
-        uuid user_id FK "-> users.id"
+        uuid user_id FK "-> users.id (CASCADE)"
         varchar provider_id "credential | google"
         varchar account_id
         text password_hash "Argon2id nullable"
@@ -64,7 +64,7 @@ erDiagram
 
     AUTH_SESSIONS {
         uuid id PK
-        uuid user_id FK "-> users.id"
+        uuid user_id FK "-> users.id (CASCADE)"
         char token_hash UK "SHA-256 session token"
         timestamptz expires_at
         inet ip_address "Nullable"
@@ -83,27 +83,41 @@ erDiagram
         timestamptz created_at
     }
 
+    PLATFORM_AUDIT_LOGS {
+        uuid id PK
+        uuid actor_user_id FK "Nullable -> users.id (SET NULL)"
+        varchar actor_role_context "SUPER_ADMIN | SYSTEM"
+        uuid target_tenant_id FK "Nullable -> tenants.id (SET NULL)"
+        varchar action
+        varchar entity_type
+        uuid entity_id "Nullable"
+        jsonb metadata_json
+        char ip_hash "Nullable"
+        varchar request_id "Nullable"
+        timestamptz created_at
+    }
+
     %% =========================================================
-    %% TENANT-SCOPED TABLES (12) — FORCE RLS ON tenant_id
+    %% TENANT-SCOPED TABLES (12) — NOT NULL tenant_id + FORCE RLS
     %% =========================================================
     TENANT_INVITES {
         uuid id PK
-        uuid tenant_id FK "-> tenants.id"
+        uuid tenant_id FK "-> tenants.id (RESTRICT)"
         char token_hash UK "SHA-256 invite token"
         tenant_role target_role "COLLEGE_ADMIN | MEMBER"
-        varchar invited_email "Nullable; pinned for admin invites"
+        varchar invited_email "Nullable; required for admin invites"
         int max_uses "Nullable"
         int use_count
         timestamptz expires_at
         timestamptz revoked_at "Nullable"
-        uuid created_by_user_id FK "-> users.id"
+        uuid created_by_user_id FK "-> users.id (RESTRICT)"
         timestamptz created_at
     }
 
     TENANT_MEMBERSHIPS {
         uuid id PK
-        uuid tenant_id FK "-> tenants.id; UK(tenant_id,id)"
-        uuid user_id FK "-> users.id; UK(tenant_id,user_id)"
+        uuid tenant_id FK "-> tenants.id (RESTRICT); UK(tenant_id,id)"
+        uuid user_id FK "-> users.id (RESTRICT); UK(tenant_id,user_id)"
         tenant_role role "COLLEGE_ADMIN | MEMBER"
         membership_status status "ACTIVE | SUSPENDED"
         enrollment_source enrolled_via "DOMAIN_AUTO | INVITE_LINK | ADMIN_PROVISIONED"
@@ -113,7 +127,7 @@ erDiagram
 
     CLUBS {
         uuid id PK
-        uuid tenant_id FK "-> tenants.id; UK(tenant_id,id)"
+        uuid tenant_id FK "-> tenants.id (RESTRICT); UK(tenant_id,id)"
         varchar slug "UK(tenant_id,slug)"
         varchar name
         varchar department_tag "Nullable MVP tag"
@@ -128,9 +142,9 @@ erDiagram
 
     CLUB_MEMBERSHIPS {
         uuid id PK
-        uuid tenant_id FK "-> clubs & tenant_memberships"
-        uuid club_id FK "Composite -> clubs(tenant_id,id)"
-        uuid user_id FK "Composite -> tenant_memberships(tenant_id,user_id)"
+        uuid tenant_id FK "-> tenants.id & clubs & tenant_memberships"
+        uuid club_id FK "Composite -> clubs(tenant_id,id) (CASCADE)"
+        uuid user_id FK "Composite -> tenant_memberships(tenant_id,user_id) (RESTRICT)"
         club_role role "CLUB_ADMIN | EVENT_ORGANIZER | MEMBER"
         club_membership_status status "ACTIVE | REMOVED"
         timestamptz joined_at
@@ -139,9 +153,9 @@ erDiagram
 
     EVENTS {
         uuid id PK
-        uuid tenant_id FK "-> tenants.id; UK(tenant_id,id)"
-        uuid club_id FK "Composite -> clubs(tenant_id,id)"
-        uuid created_by_user_id FK "Composite -> tenant_memberships(tenant_id,user_id)"
+        uuid tenant_id FK "-> tenants.id (RESTRICT); UK(tenant_id,id)"
+        uuid club_id FK "Composite -> clubs(tenant_id,id) (RESTRICT)"
+        uuid created_by_user_id FK "Composite -> tenant_memberships(tenant_id,user_id) (RESTRICT)"
         varchar slug "UK(tenant_id,slug)"
         varchar title
         text description_md
@@ -167,19 +181,19 @@ erDiagram
 
     EVENT_STAFF {
         uuid id PK
-        uuid tenant_id FK "Composite -> events & tenant_memberships"
-        uuid event_id FK "Composite -> events(tenant_id,id)"
-        uuid user_id FK "Composite -> tenant_memberships(tenant_id,user_id)"
+        uuid tenant_id FK "-> tenants.id & events & tenant_memberships"
+        uuid event_id FK "Composite -> events(tenant_id,id) (CASCADE)"
+        uuid user_id FK "Composite -> tenant_memberships(tenant_id,user_id) (RESTRICT)"
         event_staff_role role "EVENT_ORGANIZER"
-        uuid assigned_by_user_id FK "Composite -> tenant_memberships(tenant_id,user_id)"
+        uuid assigned_by_user_id FK "Composite -> tenant_memberships(tenant_id,user_id) (RESTRICT)"
         timestamptz created_at
     }
 
     REGISTRATIONS {
         uuid id PK
-        uuid tenant_id FK "Composite -> events & tenant_memberships"
+        uuid tenant_id FK "-> tenants.id & events & tenant_memberships"
         uuid event_id FK "Composite -> events(tenant_id,id); UK(tenant_id,event_id,id)"
-        uuid user_id FK "Composite -> tenant_memberships(tenant_id,user_id)"
+        uuid user_id FK "Composite -> tenant_memberships(tenant_id,user_id) (RESTRICT)"
         varchar ticket_code "UK(tenant_id,ticket_code)"
         char ticket_secret "32-char CSPRNG HMAC key"
         registration_status status "CONFIRMED | CANCELLED"
@@ -190,10 +204,10 @@ erDiagram
 
     ATTENDANCE_RECORDS {
         uuid id PK
-        uuid tenant_id FK "Composite -> registrations & tenant_memberships"
-        uuid event_id FK "Composite -> registrations(tenant_id,event_id,id)"
+        uuid tenant_id FK "-> tenants.id & registrations & tenant_memberships"
+        uuid event_id FK "Composite -> registrations(tenant_id,event_id,id) (RESTRICT)"
         uuid registration_id FK "UK(tenant_id,registration_id); UK(tenant_id,event_id,registration_id)"
-        uuid checked_in_by_user_id FK "Composite -> tenant_memberships(tenant_id,user_id)"
+        uuid checked_in_by_user_id FK "Composite -> tenant_memberships(tenant_id,user_id) (RESTRICT)"
         checkin_method method "QR_SCAN | MANUAL"
         varchar note "Nullable"
         timestamptz checked_in_at
@@ -201,10 +215,10 @@ erDiagram
 
     CERTIFICATES {
         uuid id PK
-        uuid tenant_id FK "Composite -> attendance_records & tenant_memberships"
+        uuid tenant_id FK "-> tenants.id & attendance & tenant_memberships"
         uuid event_id FK "Composite -> attendance_records(tenant_id,event_id,registration_id)"
         uuid registration_id FK "Partial UK active cert per registration"
-        uuid issued_by_user_id FK "Composite -> tenant_memberships(tenant_id,user_id)"
+        uuid issued_by_user_id FK "Composite -> tenant_memberships(tenant_id,user_id) (RESTRICT)"
         varchar verification_code UK "128-bit Crockford Base32"
         jsonb snapshot_json "Frozen issued credential facts"
         char integrity_seal "64-char HMAC-SHA256 hex"
@@ -212,9 +226,9 @@ erDiagram
         certificate_status status "PENDING | ISSUED | REVOKED | FAILED"
         timestamptz issued_at "Nullable"
         timestamptz revoked_at "Nullable"
-        uuid revoked_by_user_id FK "Nullable; composite -> tenant_memberships"
+        uuid revoked_by_user_id FK "Nullable; composite -> tenant_memberships (RESTRICT)"
         revocation_reason_code revocation_reason_code "Nullable"
-        uuid superseded_by_id FK "Nullable; composite -> certificates(tenant_id,id)"
+        uuid superseded_by_id FK "Nullable; composite -> certificates(tenant_id,id) (RESTRICT)"
         text failure_reason "Nullable"
         timestamptz created_at
         timestamptz updated_at
@@ -222,7 +236,7 @@ erDiagram
 
     OUTBOX_EVENTS {
         uuid id PK
-        uuid tenant_id FK "-> tenants.id"
+        uuid tenant_id FK "-> tenants.id (RESTRICT)"
         varchar event_type
         varchar aggregate_type "REGISTRATION | CERTIFICATE"
         uuid aggregate_id
@@ -238,12 +252,12 @@ erDiagram
 
     EMAIL_DELIVERIES {
         uuid id PK
-        uuid tenant_id FK "-> tenants.id"
+        uuid tenant_id FK "-> tenants.id (RESTRICT)"
         varchar idempotency_key UK
         varchar recipient_email
         varchar template
         email_delivery_status status "PENDING | SENT | FAILED"
-        varchar provider "RESEND"
+        varchar provider "RESEND | SMTP_LOCAL"
         varchar provider_msg_id "Nullable"
         int attempt_count
         text last_error "Nullable"
@@ -254,8 +268,8 @@ erDiagram
 
     AUDIT_LOGS {
         uuid id PK
-        uuid tenant_id FK "Nullable ONLY for global Super Admin events"
-        uuid actor_user_id FK "Nullable -> users.id"
+        uuid tenant_id FK "NOT NULL -> tenants.id (RESTRICT)"
+        uuid actor_user_id FK "Nullable -> users.id (SET NULL)"
         varchar actor_role_context
         varchar action
         varchar entity_type
@@ -274,18 +288,25 @@ erDiagram
     USERS ||--o{ TENANT_MEMBERSHIPS : "enrolls_in"
     USERS ||--o{ TENANT_INVITES : "creates"
     USERS ||--o{ AUDIT_LOGS : "acts_in"
+    USERS ||--o{ PLATFORM_AUDIT_LOGS : "operates_in"
 
+    TENANTS ||--o{ PLATFORM_AUDIT_LOGS : "targeted_by"
     TENANTS ||--o{ TENANT_INVITES : "issues"
     TENANTS ||--o{ TENANT_MEMBERSHIPS : "contains"
     TENANTS ||--o{ CLUBS : "hosts"
+    TENANTS ||--o{ CLUB_MEMBERSHIPS : "scopes"
     TENANTS ||--o{ EVENTS : "owns"
+    TENANTS ||--o{ EVENT_STAFF : "scopes"
+    TENANTS ||--o{ REGISTRATIONS : "scopes"
+    TENANTS ||--o{ ATTENDANCE_RECORDS : "scopes"
+    TENANTS ||--o{ CERTIFICATES : "scopes"
     TENANTS ||--o{ OUTBOX_EVENTS : "queues"
     TENANTS ||--o{ EMAIL_DELIVERIES : "dispatches"
-    TENANTS ||--o{ AUDIT_LOGS : "scopes"
+    TENANTS ||--o{ AUDIT_LOGS : "records"
 
     TENANT_MEMBERSHIPS ||--o{ CLUB_MEMBERSHIPS : "member_of (tenant_id,user_id)"
     TENANT_MEMBERSHIPS ||--o{ EVENTS : "creates (tenant_id,user_id)"
-    TENANT_MEMBERSHIPS ||--o{ EVENT_STAFF : "staffs (tenant_id,user_id)"
+    TENANT_MEMBERSHIPS ||--o{ EVENT_STAFF : "staffed_or_assigned_by (tenant_id,user_id)"
     TENANT_MEMBERSHIPS ||--o{ REGISTRATIONS : "registers (tenant_id,user_id)"
     TENANT_MEMBERSHIPS ||--o{ ATTENDANCE_RECORDS : "checks_in (tenant_id,user_id)"
     TENANT_MEMBERSHIPS ||--o{ CERTIFICATES : "issues_or_revokes (tenant_id,user_id)"
@@ -305,19 +326,29 @@ erDiagram
 
 ## 3. Composite Foreign-Key Isolation Chain
 
-Every tenant-scoped child relation enforces **structural same-tenant and same-event consistency** directly in PostgreSQL:
+Every tenant-scoped child relation enforces **structural same-tenant and same-event consistency** directly in PostgreSQL, using `ON DELETE RESTRICT` wherever historical integrity or non-null `tenant_id` protection is required:
 
-| Child Table | Composite Foreign Key Columns | Referenced Target Key | Cross-Tenant / Cross-Resource Bug Prevented |
-| :--- | :--- | :--- | :--- |
-| `club_memberships` | `(tenant_id, club_id)` | `clubs(tenant_id, id)` | Prevents joining a club from another tenant. |
-| `club_memberships` | `(tenant_id, user_id)` | `tenant_memberships(tenant_id, user_id)` | Prevents adding a user who is not enrolled in that tenant. |
-| `events` | `(tenant_id, club_id)` | `clubs(tenant_id, id)` | Prevents attributing an event to another tenant's club. |
-| `events` | `(tenant_id, created_by_user_id)` | `tenant_memberships(tenant_id, user_id)` | Prevents external users from owning events inside a tenant. |
-| `event_staff` | `(tenant_id, event_id)` | `events(tenant_id, id)` | Prevents assigning staff to another tenant's event. |
-| `event_staff` | `(tenant_id, user_id)` | `tenant_memberships(tenant_id, user_id)` | Prevents assigning an external user as event staff. |
-| `registrations` | `(tenant_id, event_id)` | `events(tenant_id, id)` | Prevents registering into another tenant's event. |
-| `registrations` | `(tenant_id, user_id)` | `tenant_memberships(tenant_id, user_id)` | Prevents non-tenant students from reserving seats. |
-| `attendance_records` | `(tenant_id, event_id, registration_id)` | `registrations(tenant_id, event_id, id)` | Prevents scanning/checking in a ticket from Event A under Event B or Tenant B. |
-| `attendance_records` | `(tenant_id, checked_in_by_user_id)` | `tenant_memberships(tenant_id, user_id)` | Ensures gate staff belong to the tenant. |
-| `certificates` | `(tenant_id, event_id, registration_id)` | `attendance_records(tenant_id, event_id, registration_id)` | Physically enforces `FR-CERT-01`: no certificate without verified attendance for that exact tenant and event. |
-| `certificates` | `(tenant_id, superseded_by_id)` | `certificates(tenant_id, id)` | Prevents certificate replacement chains from crossing tenant boundaries. |
+| Child Table | Composite Foreign Key Columns | Referenced Target Key | Delete Rule | Cross-Tenant / Integrity Bug Prevented |
+| :--- | :--- | :--- | :--- | :--- |
+| `club_memberships` | `(tenant_id, club_id)` | `clubs(tenant_id, id)` | `CASCADE` | Prevents joining another tenant's club; only clubs with 0 events can cascade (clubs with events are blocked by `events -> clubs RESTRICT`). |
+| `club_memberships` | `(tenant_id, user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Prevents adding non-members; keeps roster audit intact (use `status = 'REMOVED'` / `'SUSPENDED'`). |
+| `events` | `(tenant_id, club_id)` | `clubs(tenant_id, id)` | `RESTRICT` | Prevents attributing an event to another tenant's club or deleting clubs with events. |
+| `events` | `(tenant_id, created_by_user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Prevents external users from owning events inside a tenant. |
+| `event_staff` | `(tenant_id, event_id)` | `events(tenant_id, id)` | `CASCADE` | Prevents assigning staff to another tenant's event; draft event deletion cleans staff. |
+| `event_staff` | `(tenant_id, user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Prevents assigning an external user as event staff. |
+| `event_staff` | `(tenant_id, assigned_by_user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Ensures delegator belongs to the tenant. |
+| `registrations` | `(tenant_id, event_id)` | `events(tenant_id, id)` | `RESTRICT` | Prevents registering into another tenant's event. |
+| `registrations` | `(tenant_id, user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Prevents non-tenant students from reserving seats. |
+| `attendance_records` | `(tenant_id, event_id, registration_id)` | `registrations(tenant_id, event_id, id)` | `RESTRICT` | Prevents scanning/checking in a ticket from Event A under Event B or Tenant B. |
+| `attendance_records` | `(tenant_id, checked_in_by_user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Ensures gate staff belong to the tenant. |
+| `certificates` | `(tenant_id, event_id, registration_id)` | `attendance_records(tenant_id, event_id, registration_id)` | `RESTRICT` | Physically enforces `FR-CERT-01`: no certificate without verified attendance for that exact tenant and event. |
+| `certificates` | `(tenant_id, issued_by_user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Ensures issuer belongs to the tenant. |
+| `certificates` | `(tenant_id, revoked_by_user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Ensures revoker belongs to the tenant. |
+| `certificates` | `(tenant_id, superseded_by_id)` | `certificates(tenant_id, id)` | `RESTRICT` | Prevents cross-tenant superseding chains and **prevents standard `ON DELETE SET NULL` from attempting to null `tenant_id`**. |
+
+---
+
+## 4. Key Schema Separation & Lifecycle Notes
+
+- **Tenant vs. Pre-Tenant Email Separation:** `email_deliveries` stays strictly tenant-scoped (`tenant_id NOT NULL`), while pre-tenant authentication OTP delivery (`EMAIL_VERIFY`, `PASSWORD_RESET`) uses `auth_verifications` + provider `Idempotency-Key` headers.
+- **Checked-In Registration Cancellation Rule:** A `registrations` row with an existing `attendance_records` row cannot be cancelled directly. An authorized organizer must reverse attendance first (`DELETE attendance_records` + decrement `events.checked_in_count`) before cancelling the registration (`status = 'CANCELLED'` + decrement `events.registered_count`), preserving `checked_in_count <= registered_count`.

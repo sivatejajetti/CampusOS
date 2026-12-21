@@ -2,7 +2,7 @@
 
 **Document Status:** Target Architecture Specification  
 **Version:** 1.0  
-**Related Documents:** [PRD.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/PRD.md), [TECHNICAL-DECISIONS.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/TECHNICAL-DECISIONS.md), [ROADMAP.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/ROADMAP.md)  
+**Related Documents:** [PRD.md](./PRD.md), [TECHNICAL-DECISIONS.md](./TECHNICAL-DECISIONS.md), [ROADMAP.md](./ROADMAP.md), [DATABASE-DESIGN.md](./DATABASE-DESIGN.md), [ERD.md](./ERD.md)  
 
 ---
 
@@ -136,8 +136,8 @@ To prevent the modular monolith from decaying into a "big ball of mud":
 | Module | Owned Entities | Core Responsibilities |
 | :--- | :--- | :--- |
 | **`IdentityAuthModule`** | `User`, `Session`, `Account`, `Verification` | Hosts Better Auth instance (Google OAuth, Email/Password, OTP), issues/validates `.campusos.app` cookies, handles account profile. |
-| **`TenancyModule`** | `Tenant`, `TenantDomain`, `TenantInvite` | Slug resolution, tenant status enforcement (`ACTIVE`/`SUSPENDED`), branding settings, plan quotas, domain auto-join verification. |
-| **`PlatformAdminModule`** | *(Operates via privileged service)* | Super Admin endpoints: tenant provisioning, suspension, plan overrides, platform-wide operational telemetry. |
+| **`TenancyModule`** | `Tenant`, `TenantInvite` *(plus `TenantDomain` in Phase 2)* | Slug resolution, tenant status enforcement (`ACTIVE`/`SUSPENDED`), branding settings, plan quotas, domain auto-join verification. |
+| **`PlatformAdminModule`** | `PlatformAuditLog` *(operates via privileged service)* | Super Admin endpoints: tenant provisioning, suspension, plan overrides, platform-wide operational telemetry & global audit trail. |
 | **`OrganizationModule`** | `TenantMembership`, `Club`, `ClubMembership` *(plus `Department` tag/lookup)* | Tenant member roster, club directories, direct member management, scoped role assignments (`College Admin`, `Club Admin`). |
 | **`EventsModule`** | `Event`, `EventStaff`, `Registration` | Event lifecycle (`DRAFT`/`PUBLISHED`/`CANCELLED`/`COMPLETED`), discovery queries, atomic seat reservation & cancellation, CSV roster export. |
 | **`CheckInModule`** | `AttendanceRecord` | HMAC-SHA256 QR payload signing/verification, idempotent check-in endpoint, manual gate override, live attendance counts. |
@@ -149,7 +149,9 @@ To prevent the modular monolith from decaying into a "big ball of mud":
 
 ## 4. Core Domain Data Model
 
-### 4.1 Entity-Relationship Diagram
+### 4.1 Conceptual Entity-Relationship Diagram
+
+> For the complete 18-table physical PostgreSQL ERD and column reference, see [ERD.md](./ERD.md) and [DATA-DICTIONARY.md](./DATA-DICTIONARY.md).
 
 ```mermaid
 erDiagram
@@ -304,8 +306,8 @@ erDiagram
    - `attendance_records(tenant_id, registration_id)`: Guarantees idempotent single check-in per ticket.
    - `certificates(tenant_id, registration_id)` (partial unique index `WHERE status IN ('PENDING', 'ISSUED')`): Allows at most one active certificate per registration while permitting clean re-issuance after revocation.
    - `certificates.verification_code`: Globally unique 128-bit CSPRNG code (`CMP-YYYY-<20-char-Crockford-Base32>`) enabling unguessable public verification without requiring `tenant_id` in the public URL.
-   - `outbox_events.idempotency_key` & `email_deliveries.idempotency_key`: Globally unique deduplication keys guaranteeing at-most-once side-effect execution under retries.
-4. **Role Mapping Alignment ([PRD.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/PRD.md) <-> Schema):**
+   - `outbox_events.idempotency_key` & `email_deliveries.idempotency_key`: Globally unique deduplication keys enabling idempotent, effectively-once consumer outcomes under at-least-once BullMQ delivery.
+4. **Role Mapping Alignment ([PRD.md](./PRD.md) <-> Schema):**
    - `User.platform_role = SUPER_ADMIN` -> **Super Admin**
    - `TenantMembership.role = COLLEGE_ADMIN` -> **College Admin**
    - `TenantMembership.role = MEMBER` -> **Student** (default campus participant scope)
@@ -354,7 +356,8 @@ A classic failure mode with Prisma + PostgreSQL RLS + PgBouncer (transaction poo
    - Standard tenant modules can **never** inject raw `PrismaClient` (enforced via ESLint `no-restricted-imports`).
    - Only three narrow boundaries bypass tenant RLS:
      - `PlatformAdminModule` (Super Admin tenant provisioning/telemetry) and `IdentityAuthModule` (global `User`/`Session` lookup before tenant resolution) use an explicitly audited `platformDb` service.
-     - Public Certificate Verification (`/v1/public/verify/:code`) executes a narrow PostgreSQL `SECURITY DEFINER` function (`verify_certificate_by_code(p_code text)`) owned by a restricted definer role that returns **strictly** the 7 public non-PII credential fields (`status`, `snapshot_json`, `integrity_seal`, `verification_code`, `revoked_at`, `revocation_reason_code`, `tenant_status`) without exposing tenant tables to unauthenticated queries.
+     - Public Certificate Verification (`/v1/public/verify/:code`), invite token resolution, and outbox relay claiming execute via 4 narrow PostgreSQL `SECURITY DEFINER` functions owned by a `NOLOGIN`, `NOSUPERUSER`, `BYPASSRLS` role (`campusos_definer`), with `SET search_path = pg_catalog, public`, strict input validation, `REVOKE ALL FROM PUBLIC`, and `GRANT EXECUTE TO campusos_app` (see [DATABASE-DESIGN.md](./DATABASE-DESIGN.md)).
+     - Global Super Admin actions record into `platform_audit_logs` (no RLS; restricted to `PlatformAdminModule`), keeping tenant `audit_logs` strictly `tenant_id NOT NULL` under `FORCE ROW LEVEL SECURITY`.
 
 ### 5.3 Noisy-Neighbor Mitigation
 - **API Rate Limiting:** Redis sliding-window rate limits keyed by `(tenantId, ip)` and `(tenantId, userId)` so one college's fest launch burst does not exhaust API capacity for other colleges.
@@ -429,7 +432,7 @@ Every protected API endpoint executes a deterministic guard chain:
   - **Why Database-Backed Verification is Primary:** Offline-only cryptographic signatures cannot reflect real-time **revocation** without querying a live authority or revocation list. Public `/verify/:code` queries CampusOS directly so revocations take effect immediately.
   - **Cryptographic Integrity Seal (`integrity_seal`):** At issuance, `CertificatesModule` freezes an immutable JSON snapshot (`snapshot_json`: `{ recipientName, collegeName, clubName, eventTitle, eventDate, issuedAt, verificationCode }`) and computes `integrity_seal = HMAC-SHA256(CERT_SIGNING_SECRET, canonicalJson(snapshot_json))`. On every verification request, the server recomputes the HMAC and compares using `crypto.timingSafeEqual`. This guarantees (1) subsequent edits to a club/event/user profile do not retroactively alter historical certificates, and (2) unauthorized database column tampering is detected immediately and fails closed as `TAMPERED / INVALID`. *(Future Phase 3 seam: upgrade to asymmetric `Ed25519` JWS + `/.well-known/jwks.json` if W3C offline verification is requested.)*
   - **Secure Verification-Code Generation:** Generated via 128 bits of CSPRNG entropy (`crypto.randomBytes(16)` encoded in Crockford Base32 without ambiguous `0/O/1/I/L` chars), formatted as `CMP-YYYY-XXXXXXXXXXXXXXXXXXXX` (20+ chars). This prevents enumeration attacks and eliminates collision risk across millions of certificates.
-  - **Immutable Snapshot & Revocation Lifecycle:** Post-issuance credential facts (`snapshot_json`, `integrity_seal`, `pdf_storage_key`) are write-once. Revocation transitions only `status` (`ISSUED -> REVOKED`), `revoked_at`, `revoked_by`, and `revocation_reason_code` (`ATTENDANCE_INVALIDATED`, `MISCONDUCT`, `ISSUED_IN_ERROR`), logged to `AuditLog`. Re-issuing for a typo revokes the prior record (`superseded_by_id`) and generates a new `Certificate` with a fresh `verification_code` and `integrity_seal`. Tenant suspension preserves verification of historically earned valid certificates unless individually revoked.
+  - **Immutable Snapshot & Revocation Lifecycle:** Post-issuance credential facts (`snapshot_json`, `integrity_seal`, `pdf_storage_key`) are write-once, and `DELETE` on `certificates` is revoked from `campusos_app`. Revocation transitions only `status` (`ISSUED -> REVOKED`), `revoked_at`, `revoked_by`, and `revocation_reason_code` (`ATTENDANCE_INVALIDATED`, `MISCONDUCT`, `ISSUED_IN_ERROR`), logged to `AuditLog`. Re-issuing for a typo revokes the prior record (`superseded_by_id` with `ON DELETE RESTRICT` composite FK) and generates a new `Certificate` with a fresh `verification_code` and `integrity_seal`. Tenant suspension preserves verification of historically earned valid certificates unless individually revoked.
   - **Public Endpoint Hardening:** `/v1/public/verify/:code` is rate-limited (`30 req/min/IP`), returns `Cache-Control: public, max-age=60`, maps `PENDING`/`FAILED`/`NOT_FOUND` uniformly to `404`, and exposes zero student PII (no email, phone, or internal user IDs).
 - **CSV Export Hardening:** Prefix any cell starting with `=`, `+`, `-`, `@`, `\t`, `\r` with a single quote (`'`) to prevent Excel/Sheets formula injection attacks from malicious student display names.
 - **Immutable Audit Trail (`AuditLogModule`):** Records actor, tenant, action type, target entity ID, before/after summary metadata, IP hash, and timestamp for all tenant lifecycle, role changes, manual check-ins, and certificate revocations.
@@ -535,13 +538,13 @@ sequenceDiagram
 
 Directly calling `queue.add()` *after* a database transaction commits creates a **dual-write window**: if the NestJS API crashes or Redis times out between `COMMIT` and `queue.add()`, the registration or certificate record persists while the email/PDF job is permanently lost. Conversely, calling `queue.add()` *before* `COMMIT` risks the worker reading uncommitted rows.
 
-CampusOS prevents lost or duplicate background jobs using a **PostgreSQL Transactional Outbox** inside the existing stack (zero Kafka/Debezium needed):
+CampusOS prevents lost background jobs using a **PostgreSQL Transactional Outbox** providing **at-least-once** BullMQ delivery paired with **exactly-once DB state transitions** and idempotent consumers (zero Kafka/Debezium needed):
 
 1. **Atomic Write (`outbox_events`):** Inside the same `withTenantTx` transaction that persists `Registration` or `Certificate (PENDING)`, the service inserts an `OutboxEvent` row containing `{ tenant_id, event_type, idempotency_key, payload_json, status: 'PENDING' }`.
-2. **Fast-Path Dispatch + 5-Second Relay Poller:**
-   - *Fast-Path:* Immediately post-commit, the API attempts `queue.add(eventType, payload, { jobId: idempotencyKey })` and updates `status = 'DISPATCHED'` (<50ms latency in the happy path).
-   - *Relay Safety Net:* A BullMQ repeatable job (`outbox:relay`, every 5 seconds in `worker`) selects `PENDING` rows older than 2 seconds via `SELECT ... FOR UPDATE SKIP LOCKED` (batch size 100), pushes them to BullMQ with deterministic `jobId = idempotencyKey`, and marks them `DISPATCHED`.
-   - *Stuck-Job Reaper:* Any `OutboxEvent` remaining `PENDING` > 5 minutes or `Certificate` stuck in `PENDING` > 10 minutes triggers a Sentry alert for solo-operator triage.
+2. **Fast-Path Dispatch, Lease Reconciliation & Crash Recovery:**
+   - *Fast-Path:* Immediately post-commit, the API attempts `queue.add(eventType, payload, { jobId: idempotencyKey })` and updates `status = 'DISPATCHED'` inside `withTenantTx` (<50ms latency in the happy path).
+   - *Crash Window Reconciliation:* If `queue.add()` succeeds in Redis and the subsequent `outbox_events` update fails (process crash or DB hiccup), `outbox_events.status` stays `'PENDING'`. The 5-second worker `outbox:relay` repeatable job calls `claim_pending_outbox_events` (`FOR UPDATE SKIP LOCKED` + 30-second `available_at` lease), re-enqueues with identical `jobId` (deduplicated if still retained in BullMQ via `removeOnComplete: { age: 3600 }`), and marks `'DISPATCHED'`. Any duplicate consumer run after Redis job eviction is safely absorbed by idempotent DB transitions.
+   - *Stuck-Job Reaper:* After `10` failed relay attempts, rows transition to `'DEAD'` and trigger a Sentry alert for solo-operator triage.
 3. **Idempotent Consumers & Retry Boundaries:**
    - **Queue Deduplication:** Setting BullMQ `jobId` to the domain `idempotency_key` (`reg-email:{registrationId}`, `cert-render:{certificateId}`, `cert-email:{certificateId}`) causes Redis/BullMQ to ignore duplicate enqueues while a job is queued or active.
    - **Certificate Consumer (`certificates:render`):** Checks `Certificate.status`; if already `ISSUED` or `REVOKED`, returns immediately as a no-op. Writes to a deterministic R2 key (`certificates/{tenantId}/{eventId}/{certificateId}.pdf`), making `PutObject` overwrite-safe. Atomically transitions `UPDATE certificates SET status = 'ISSUED' WHERE id = $1 AND tenant_id = $2 AND status = 'PENDING'` and inserts the `cert-email:{certificateId}` outbox event in one transaction—so duplicate retries never send duplicate emails.

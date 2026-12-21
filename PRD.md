@@ -4,7 +4,7 @@
 **Version:** 1.0  
 **Author:** Senior Product Manager & Software Architect  
 **Last Updated:** December 21, 2026  
-**Related Documents:** [ARCHITECTURE.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/ARCHITECTURE.md), [TECHNICAL-DECISIONS.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/TECHNICAL-DECISIONS.md), [ROADMAP.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/ROADMAP.md)  
+**Related Documents:** [ARCHITECTURE.md](./ARCHITECTURE.md), [TECHNICAL-DECISIONS.md](./TECHNICAL-DECISIONS.md), [ROADMAP.md](./ROADMAP.md), [DATABASE-DESIGN.md](./DATABASE-DESIGN.md)  
 
 ---
 
@@ -207,7 +207,7 @@ The MVP is complete when 1–3 pilot colleges can independently onboard, run liv
 | ID | Requirement | Priority | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
 | `FR-CERT-01` | Eligibility-gated certificate issuance. | MVP | Certificates can only be generated for registrations with verified `CHECKED_IN` attendance (unless explicitly overridden by College Admin, logged in audit). |
-| `FR-CERT-02` | Transactional-outbox async PDF generation and durable object storage. | MVP | Batch issuance for 500 attendees commits `PENDING` certificates + `OutboxEvent` atomically and returns `202 Accepted`; BullMQ worker renders PDFs idempotently, stores in Cloudflare R2, and sends exactly-once completion emails. |
+| `FR-CERT-02` | Transactional-outbox async PDF generation and durable object storage. | MVP | Batch issuance for 500 attendees commits `PENDING` certificates + `OutboxEvent` atomically and returns `202 Accepted`; BullMQ worker renders PDFs idempotently under at-least-once delivery, stores in Cloudflare R2, and triggers idempotent completion emails. |
 | `FR-CERT-03` | 128-bit CSPRNG verification code, frozen snapshot, HMAC seal & public verification endpoint. | MVP | Every certificate has a 128-bit CSPRNG Crockford Base32 code (`CMP-YYYY-<20-char>`), an immutable `snapshot_json`, and a server-keyed `HMAC-SHA256` `integrity_seal`; `/verify/{code}` checks DB status + HMAC seal and exposes zero student PII. |
 | `FR-CERT-04` | Certificate revocation and superseding re-issuance. | MVP | Club Admin or College Admin can revoke a certificate with a reason code; `/verify/{code}` immediately reflects `REVOKED`. Re-issuance revokes the prior record (`superseded_by_id`) and generates a new immutable certificate. |
 

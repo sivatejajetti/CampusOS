@@ -2,7 +2,7 @@
 
 **Document Status:** Approved Baseline Decisions  
 **Version:** 1.0  
-**Related Documents:** [PRD.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/PRD.md), [ARCHITECTURE.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/ARCHITECTURE.md), [ROADMAP.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/ROADMAP.md)  
+**Related Documents:** [PRD.md](./PRD.md), [ARCHITECTURE.md](./ARCHITECTURE.md), [ROADMAP.md](./ROADMAP.md), [DATABASE-DESIGN.md](./DATABASE-DESIGN.md)  
 
 ---
 
@@ -42,6 +42,7 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
 - **Consequences & Risks:**
   - *Problem Prevented:* Issuing `set_config` outside `$transaction` lets Prisma send the setting and the query on two different pooled connections, causing random empty results or cross-tenant contamination under PgBouncer.
   - *Solution Mechanics:* Every `tenantDb` operation runs inside `withTenantTx` (storing the active `tx` in `AsyncLocalStorage` so nested calls share one transaction) or is auto-wrapped in a lightweight `$transaction` by `$extends`. Raw SQL (`$queryRaw` only; `*Unsafe` banned via ESLint) is permitted only on `tx`, and BullMQ workers initialize `TenantContext` via `runTenantJob(job)`.
+  - *Infrastructure Gate:* Provisioning `campusos_app` (`NOBYPASSRLS`) and `campusos_definer` (`NOLOGIN BYPASSRLS`) with `FORCE ROW LEVEL SECURITY` is an **open Milestone 0 validation requirement** on the managed PostgreSQL provider—RLS must never be weakened if a provider restricts those role attributes.
   - *Trade-off:* Standalone reads pay ~0.5–1ms for a single-query `BEGIN; set_config; SELECT; COMMIT;` round-trip on Railway's private network—negligible against a 200ms p95 budget and far safer than unguarded queries.
   - *Reversibility:* Enterprise tenants requiring dedicated single-tenant DBs in Phase 3 can be supported via a `tenant.connection_tier` router without altering domain services.
 
@@ -74,7 +75,7 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
 - **Decision:** Embed **Better Auth inside NestJS `IdentityAuthModule`**, backed by PostgreSQL (Prisma adapter) and Redis (session cache + auth rate limiting), using an environment-specific cookie matrix: host-only `campusos_dev_session` on `http://localhost` (omitting `Domain` and `Secure`), Next.js server-side proxy for cross-origin `*.vercel.app` PR previews, and `Domain=.campusos.app; HttpOnly; Secure; SameSite=Lax` with isolated cookie names (`campusos_stg_session` vs. `__Secure-campusos_prod_session`) in Staging/Production.
 - **Consequences & Risks:**
   - *Problem Prevented:* Using `Domain=.campusos.app; Secure` breaks local `localhost` development and `*.vercel.app` PR previews, while sharing one cookie name between Staging and Production lets staging tests overwrite production sessions.
-  - *Institutional Email Safety:* Domain auto-enrollment triggers strictly on `email_verified === true` with exact lowercase domain matching, and Google OAuth invalidates unverified password stubs before linking to prevent pre-hijacking.
+  - *Institutional Email Safety & OTP Separation:* Domain auto-enrollment triggers strictly on `email_verified === true` with exact lowercase domain matching, and Google OAuth invalidates unverified password stubs before linking to prevent pre-hijacking. Pre-tenant auth OTP email delivery uses `auth_verifications` + provider `Idempotency-Key` headers rather than writing to the tenant-scoped `email_deliveries` table.
   - *Maintenance Trade-off:* Auth library upgrades must be tracked by the founder; mitigated by pinning versions, isolating Better Auth inside `IdentityAuthModule`, and avoiding custom cryptographic auth code.
 
 ---
@@ -127,15 +128,15 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
 
 ---
 
-### ADR-009: Deployment Topology — Vercel + Railway + Cloudflare R2 over AWS ECS/RDS or Fly.io/Render
-- **Status:** Accepted
-- **Context:** Solo developer needs managed PostgreSQL, Redis, separate API and Worker containers on private networking, GitHub Actions CI/CD, and low fixed monthly baseline cost.
+### ADR-009: Deployment Topology — Vercel + Railway Compute/Redis + Managed PostgreSQL (Pending M0 Role Validation) + Cloudflare R2
+- **Status:** Accepted (Compute/Web/Storage); **Provisional (PostgreSQL Host Pending M0 Role Validation)**
+- **Context:** Solo developer needs managed PostgreSQL, Redis, separate API and Worker containers on private networking, GitHub Actions CI/CD, and low fixed monthly baseline cost—AND requires managed PostgreSQL to support `NOBYPASSRLS` (`campusos_app`), `NOLOGIN BYPASSRLS` (`campusos_definer`), and `FORCE ROW LEVEL SECURITY`.
 - **Options Considered:**
   1. *AWS (ECS Fargate + RDS + ElastiCache + CloudFront + S3):* Enterprise gold standard, but ~$130–200/mo baseline plus Terraform/VPC/NAT Gateway/IAM maintenance burden that steals weeks from product building.
   2. *Render:* Strong PaaS, though Redis/worker pricing and cold-starts/egress can scale awkwardly; internal private network tooling is slightly heavier than Railway.
-  3. *Vercel (`apps/web`) + Railway (`api`, `worker`, PostgreSQL, Redis) + Cloudflare R2 (files) + Resend (email):* Zero-egress private networking on Railway, effortless 2-process deployment from one repo, usage-based ~$15–40/mo startup cost, seamless Vercel SSR + PR previews.
-- **Decision:** Deploy **Frontend to Vercel**, **Backend API + BullMQ Worker + PostgreSQL + Redis to Railway**, **Object Storage to Cloudflare R2**, and **Email to Resend**.
-- **Consequences & Risks:** Railway Postgres backups must be explicitly verified and automated (or migrated to Neon/AWS RDS once ARR justifies multi-AZ PITR compliance). Because everything runs standard Docker, Postgres, Redis, and S3 APIs, migrating off Railway to AWS ECS/RDS later requires zero application rewrites.
+  3. *Vercel (`apps/web`) + Railway (`api`, `worker`, Redis) + Managed PostgreSQL (Railway Managed Postgres vs. Neon vs. AWS RDS, pending M0 role validation) + Cloudflare R2 (files) + Resend (email):* Zero-egress private networking on Railway for compute/Redis, usage-based ~$15–40/mo startup cost, seamless Vercel SSR + PR previews.
+- **Decision:** Deploy **Frontend to Vercel**, **Backend API + BullMQ Worker + Redis to Railway**, **Object Storage to Cloudflare R2**, and **Email to Resend**. Keep the **Managed PostgreSQL provider decision open** between Railway Managed PostgreSQL, Neon, and AWS RDS until a Milestone 0 validation test verifies full support for `campusos_app` (`NOBYPASSRLS`), `campusos_definer` (`NOLOGIN BYPASSRLS`), and `FORCE ROW LEVEL SECURITY` without weakening RLS.
+- **Consequences & Risks:** If Railway Managed PostgreSQL restricts `BYPASSRLS` or multi-role creation, we select Neon or AWS RDS without changing any application code (only `DATABASE_URL` / `DATABASE_MIGRATE_URL`). Backups + PITR restore drills remain mandatory regardless of host.
 
 ---
 
@@ -156,7 +157,7 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
   3. *PostgreSQL `outbox_events` Table + Fast-Path Enqueue + 5s `FOR UPDATE SKIP LOCKED` Relay:* Atomic with the domain write inside `withTenantTx`; uses existing Postgres + BullMQ with zero new infrastructure.
 - **Decision:** Persist `outbox_events` rows inside the domain `withTenantTx` transaction, trigger an immediate best-effort post-commit `queue.add(..., { jobId: idempotencyKey })`, and run a 5-second BullMQ repeatable relay poller (`SELECT ... FOR UPDATE SKIP LOCKED`) plus idempotent worker state checks (`EmailDelivery` & Resend `Idempotency-Key`).
 - **Consequences & Risks:**
-  - *Trade-off:* Adds one lightweight `INSERT` inside registration/issuance transactions and periodic empty poll queries every 5 seconds when idle; eliminates lost jobs and ensures exact-once user-visible notifications without distributed streaming infrastructure.
+  - *Trade-off:* Adds one lightweight `INSERT` inside registration/issuance transactions and periodic empty poll queries every 5 seconds when idle; eliminates lost jobs and provides **at-least-once** BullMQ delivery paired with **exactly-once DB state transitions** and idempotent consumers (safe even if an outbox status update fails after Redis enqueue).
 
 ---
 
@@ -169,7 +170,7 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
   3. *DB-Backed Verification + Frozen `snapshot_json` + Keyed `HMAC-SHA256` (`integrity_seal`) + 128-bit CSPRNG Crockford Base32 Code:* Supports instantaneous revocation, protects against DB column tampering via `timingSafeEqual`, preserves historical issued text, and stops enumeration.
 - **Decision:** Use **Database-Backed Authoritative Verification** backed by an immutable `snapshot_json`, server-keyed `HMAC-SHA256` `integrity_seal`, and **128-bit CSPRNG Crockford Base32** verification codes (`CMP-YYYY-<20-char-Base32>`).
 - **Consequences & Risks:**
-  - *Trade-off:* Public verification depends on CampusOS API availability (mitigated by 60s public HTTP caching on `GET /v1/public/verify/:code` and preserving verified status even if a tenant is suspended). Leaves a clean seam to add `Ed25519` JWS public keys in Phase 3 if external W3C offline verification is demanded.
+  - *Trade-off:* Public verification depends on CampusOS API availability (mitigated by 60s public HTTP caching on `GET /v1/public/verify/:code`). Certificates remain publicly verifiable even when their college tenant is `SUSPENDED` (`tenant_status` is returned strictly as contextual UI information rather than automatically invalidating earned credentials, while individual `REVOKED` status and HMAC integrity checks still enforce validity). Leaves a clean seam to add `Ed25519` JWS public keys in Phase 3 if external W3C offline verification is demanded.
 
 ---
 
@@ -182,8 +183,8 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
 | **Dual-write lost BullMQ jobs or duplicate notification emails** | Medium | High | `outbox_events` atomic commit + 5s `SKIP LOCKED` relay + deterministic `jobId` + `EmailDelivery` / Resend `Idempotency-Key`. | Dead-letter / stuck `PENDING` alert > 0 |
 | **Cross-site cookie rejection on localhost or Vercel PR previews** | High | Medium | Environment-scoped cookie matrix (host-only `localhost` in dev, Next.js server proxy for `*.vercel.app` previews, isolated `.campusos.app` cookies for Staging vs Prod). | Auth E2E test failure in Staging/Preview |
 | **Certificate code enumeration or post-issuance text drift** | Low | High | 128-bit CSPRNG Crockford Base32 codes + frozen `snapshot_json` + keyed `HMAC-SHA256` `integrity_seal` verified via `timingSafeEqual`. | Enterprise request for offline W3C JWS verification |
-| **Railway single-node Postgres backup/HA limitation** | Medium | High | Enable automated daily backups + offsite `pg_dump` snapshot job to private R2 bucket; test restore quarterly. | >10 paying colleges or SOC2 requirement -> Migrate DB to AWS RDS / Neon Scale |
+| **Managed Postgres role support (`BYPASSRLS` / `NOBYPASSRLS`) or backup/HA limits** | Medium | High | Validate `campusos_app` (`NOBYPASSRLS`), `campusos_definer` (`NOLOGIN BYPASSRLS`), and `FORCE RLS` in M0 before locking in provider (never weaken RLS); enable daily backups + offsite R2 `pg_dump` + restore tests. | M0 provider check fails, or >10 paying colleges / SOC2 -> Select/migrate DB to Neon or AWS RDS |
 | **Better Auth version churn / breaking changes** | Medium | Medium | Encapsulate inside `IdentityAuthModule`; pin minor versions; test OAuth & cookie flow in staging before upgrade. | Major security/API shift |
 | **QR screenshot sharing at large fests** | Medium | Medium | Display attendee full name + ID prominently on scanner screen for human verification. | College reports abuse -> Enable Phase 2 rotating 30s TOTP QR |
 | **Transactional email domain reputation drops** | High | High | Use dedicated subdomain (`mail.campusos.app`), configure SPF/DKIM/DMARC, keep QR passes visible directly in web UI (`My Tickets`), monitor Resend bounce webhooks. | Bounce rate > 2% |
-| **Solo developer scope bloat / burnout** | High | High | Strict MVP cutline in [PRD.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/PRD.md); postponed non-critical UI in [ROADMAP.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/ROADMAP.md). | Any milestone slipping > 1 week triggers feature deferral, not security cuts |
+| **Solo developer scope bloat / burnout** | High | High | Strict MVP cutline in [PRD.md](./PRD.md); postponed non-critical UI in [ROADMAP.md](./ROADMAP.md). | Any milestone slipping > 1 week triggers feature deferral, not security cuts |

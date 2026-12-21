@@ -2,7 +2,7 @@
 
 **Document Status:** Execution Plan  
 **Version:** 1.0  
-**Related Documents:** [PRD.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/PRD.md), [ARCHITECTURE.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/ARCHITECTURE.md), [TECHNICAL-DECISIONS.md](file:///c:/Users/legen/OneDrive/Desktop/CampusOS/TECHNICAL-DECISIONS.md)  
+**Related Documents:** [PRD.md](./PRD.md), [ARCHITECTURE.md](./ARCHITECTURE.md), [TECHNICAL-DECISIONS.md](./TECHNICAL-DECISIONS.md), [DATABASE-DESIGN.md](./DATABASE-DESIGN.md)  
 
 ---
 
