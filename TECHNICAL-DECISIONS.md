@@ -157,7 +157,7 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
   3. *PostgreSQL `outbox_events` Table + Fast-Path Enqueue + 5s `FOR UPDATE SKIP LOCKED` Relay:* Atomic with the domain write inside `withTenantTx`; uses existing Postgres + BullMQ with zero new infrastructure.
 - **Decision:** Persist `outbox_events` rows inside the domain `withTenantTx` transaction, trigger an immediate best-effort post-commit `queue.add(..., { jobId: idempotencyKey })`, and run a 5-second BullMQ repeatable relay poller (`SELECT ... FOR UPDATE SKIP LOCKED`) plus idempotent worker state checks (`EmailDelivery` & Resend `Idempotency-Key`).
 - **Consequences & Risks:**
-  - *Trade-off:* Adds one lightweight `INSERT` inside registration/issuance transactions and periodic empty poll queries every 5 seconds when idle; eliminates lost jobs and provides **at-least-once** BullMQ delivery paired with **exactly-once DB state transitions** and idempotent consumers (safe even if an outbox status update fails after Redis enqueue).
+  - *Trade-off:* Adds one lightweight `INSERT` inside registration/issuance transactions and periodic empty poll queries every 5 seconds when idle; eliminates lost jobs and provides **at-least-once** BullMQ delivery paired with **exactly-once DB state transitions** and idempotent consumers (safe even if an outbox status update fails after Redis enqueue). Certificate finalization guards `WHERE status = 'PENDING'`, so a certificate revoked mid-render can never revert to `'ISSUED'` or emit a completion email.
 
 ---
 
@@ -170,7 +170,7 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
   3. *DB-Backed Verification + Frozen `snapshot_json` + Keyed `HMAC-SHA256` (`integrity_seal`) + 128-bit CSPRNG Crockford Base32 Code:* Supports instantaneous revocation, protects against DB column tampering via `timingSafeEqual`, preserves historical issued text, and stops enumeration.
 - **Decision:** Use **Database-Backed Authoritative Verification** backed by an immutable `snapshot_json`, server-keyed `HMAC-SHA256` `integrity_seal`, and **128-bit CSPRNG Crockford Base32** verification codes (`CMP-YYYY-<20-char-Base32>`).
 - **Consequences & Risks:**
-  - *Trade-off:* Public verification depends on CampusOS API availability (mitigated by 60s public HTTP caching on `GET /v1/public/verify/:code`). Certificates remain publicly verifiable even when their college tenant is `SUSPENDED` (`tenant_status` is returned strictly as contextual UI information rather than automatically invalidating earned credentials, while individual `REVOKED` status and HMAC integrity checks still enforce validity). Leaves a clean seam to add `Ed25519` JWS public keys in Phase 3 if external W3C offline verification is demanded.
+  - *Trade-off:* Public verification depends on CampusOS API availability (mitigated by 60s public HTTP caching on `GET /v1/public/verify/:code`). Certificates remain publicly verifiable even when their college tenant is `SUSPENDED` (`tenant_status` is returned strictly as contextual UI information rather than automatically invalidating earned credentials, while individual `REVOKED` status and HMAC integrity checks still enforce validity). Issuance serializes against attendance reversal via unified row locking (`events -> registrations -> attendance_records -> certificates FOR UPDATE`) without a cross-table DB trigger in MVP. Leaves a clean seam to add `Ed25519` JWS public keys in Phase 3 if external W3C offline verification is demanded.
 
 ---
 

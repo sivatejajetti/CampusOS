@@ -398,7 +398,7 @@ Idempotent gate check-in records (`QR_SCAN` or `MANUAL`) using **soft reversal**
 ---
 
 ### 4.9 `certificates`
-Verifiable participation credentials with frozen snapshots, 128-bit verification codes, HMAC integrity seals, and append-only revocation (`campusos_app` granted `SELECT, INSERT, UPDATE` only—no `DELETE`).
+Verifiable participation credentials with frozen snapshots, 128-bit verification codes, HMAC integrity seals, and append-only revocation (`campusos_app` granted `SELECT, INSERT, UPDATE` only—no `DELETE`). Issuance locks `events -> registrations -> attendance_records -> certificates` (`FOR UPDATE`), requires `attendance_records.reversed_at IS NULL` (enforced via locking + app validation rather than a cross-table trigger; see [DATABASE-DESIGN.md](./DATABASE-DESIGN.md)), and inserts `PENDING` + `outbox_events` atomically. Worker finalization transitions conditionally `WHERE status = 'PENDING'`, so a `REVOKED` certificate can never revert to `ISSUED`.
 
 | Column | PostgreSQL Type | Nullable | Default | Constraints & Purpose |
 | :--- | :--- | :---: | :--- | :--- |
