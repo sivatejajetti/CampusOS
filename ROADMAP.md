@@ -45,10 +45,25 @@ flowchart LR
   - Implement `DatabaseModule` (`TenantContextModule` using `AsyncLocalStorage`, `withTenantTx` reusing active `tx`, Prisma `$extends` auto-tx wrapper with fail-closed `TenantContextMissingError`, ESLint rule banning raw `*Unsafe` and direct `PrismaClient` imports).
   - Implement `outbox_events` schema + BullMQ `outbox:relay` repeatable poller (`SKIP LOCKED`), `StorageModule` (R2 presigner), `RedisModule`, and Pino JSON logger.
   - Configure GitHub Actions CI workflow (`lint`, `typecheck`, `test` against Postgres+Redis service containers) + verify skeleton deploy on Vercel Staging & Railway Staging.
+  - **Open Milestone 0 Infrastructure Validation (Managed PostgreSQL Role & Pooler Transaction-Mode Test):** Verify the candidate provider's actual pooler in **transaction mode** (`DATABASE_URL` pooled vs. `DATABASE_MIGRATE_URL` direct) alongside `campusos_app` (`NOBYPASSRLS`), `campusos_definer` (`NOLOGIN BYPASSRLS`), and `FORCE ROW LEVEL SECURITY`. Specifically verify that:
+    1. `withTenantTx` executes `SELECT set_config('app.current_tenant_id', $1, true)` and the tenant-scoped query on the **same transaction and backend connection** through the provider's actual pooler.
+    2. Tenant context **does not leak** between consecutive or concurrent pooled transactions (Tenant A -> Tenant B -> unset).
+    3. Missing tenant context **fails closed** (throws `TenantContextMissingError` in app layer; returns `0` rows / `42501` in Postgres RLS).
 - **Exit Criteria / Verification Gate:**
   - Pushing a PR runs CI green in <4 minutes.
   - Automated test proves tenant-scoped queries without active `TenantContext` throw `TenantContextMissingError` *and* direct queries as `campusos_app` without `set_config` fail closed via Postgres RLS (`0` rows / `42501`).
+  - Provider pooler transaction-mode validation test passes and results are recorded below (provider remains unselected until this gate passes).
   - Staging `/health/ready` returns `200 OK` verifying live Postgres + Redis connectivity.
+
+#### Milestone 0 Validation Record Template *(To Be Completed Upon Provider Selection)*
+| Field | Recorded Value |
+| :--- | :--- |
+| **PostgreSQL Provider** | *TBD (Open — Railway Managed PostgreSQL vs. Neon vs. AWS RDS)* |
+| **Pooler Mode** | *TBD (must be verified in Transaction Mode)* |
+| **Connection URL Type** | *TBD (pooled `DATABASE_URL` for `api`/`worker` vs. direct `DATABASE_MIGRATE_URL` for migrations)* |
+| **Role Support (`NOBYPASSRLS` / `NOLOGIN BYPASSRLS` / `FORCE RLS`)** | *Pending live validation* |
+| **Transaction-Mode Test Results** | *Pending (same-tx/connection pinning, no cross-tx leakage, fail-closed unset context)* |
+| **Known Limitations / Notes** | *TBD* |
 
 ---
 
