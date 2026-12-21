@@ -335,7 +335,7 @@ Event-level organizer assignments (`Event Organizer` scoped to a specific `event
 ---
 
 ### 4.7 `registrations`
-Student event seats, human-readable ticket codes, and per-ticket HMAC secrets. Checked-in registrations cannot be cancelled directly; an authorized organizer must reverse attendance first (`attendance_records` deletion) before cancellation can decrement `events.registered_count`.
+Student event seats, human-readable ticket codes, and per-ticket HMAC secrets. A registration with active attendance (`attendance_records.reversed_at IS NULL`) cannot be cancelled directly (`409 CHECKED_IN_CANNOT_CANCEL`); an authorized organizer must reverse attendance first (and revoke any active certificate if present) before cancellation can decrement `events.registered_count`.
 
 | Column | PostgreSQL Type | Nullable | Default | Constraints & Purpose |
 | :--- | :--- | :---: | :--- | :--- |
@@ -365,7 +365,7 @@ Student event seats, human-readable ticket codes, and per-ticket HMAC secrets. C
 ---
 
 ### 4.8 `attendance_records`
-Idempotent gate check-in records (`QR_SCAN` or `MANUAL`). Reversal requires deleting the `attendance_records` row (blocked by `fk_certificates_attendance RESTRICT` if any certificate exists) and decrementing `events.checked_in_count` before registration cancellation can proceed.
+Idempotent gate check-in records (`QR_SCAN` or `MANUAL`) using **soft reversal** to preserve attendance and certificate history (`campusos_app` granted `SELECT, INSERT, UPDATE` only — no `DELETE`). Reversal is final for MVP: a reversed registration cannot be checked in again (`409 ATTENDANCE_REVERSED`) and cannot qualify for new certificate issuance.
 
 | Column | PostgreSQL Type | Nullable | Default | Constraints & Purpose |
 | :--- | :--- | :---: | :--- | :--- |
@@ -373,18 +373,27 @@ Idempotent gate check-in records (`QR_SCAN` or `MANUAL`). Reversal requires dele
 | `tenant_id` | `uuid` | No | — | `FK -> tenants(id) ON DELETE RESTRICT`. |
 | `event_id` | `uuid` | No | — | Event ID (must match registration's event). |
 | `registration_id` | `uuid` | No | — | Verified registration ID. |
-| `checked_in_by_user_id` | `uuid` | No | — | Organizer/Admin who performed scan or manual override. |
+| `checked_in_by_user_id` | `uuid` | No | — | Organizer/Admin who performed scan or manual check-in. |
 | `method` | `checkin_method` | No | — | `'QR_SCAN'` or `'MANUAL'`. |
 | `note` | `varchar(280)` | Yes | `NULL` | Optional reason for manual check-in or Admin eligibility override. |
 | `checked_in_at` | `timestamptz` | No | `now()` | Authoritative first check-in timestamp. |
+| `reversed_at` | `timestamptz` | Yes | `NULL` | Timestamp when attendance was reversed (`NULL` = active attendance). |
+| `reversed_by_user_id` | `uuid` | Yes | `NULL` | Organizer/Admin who reversed attendance. |
+| `reversal_reason` | `varchar(280)` | Yes | `NULL` | Mandatory reason recorded upon reversal. |
 
 - **Composite Foreign Keys:**
   - `fk_attendance_registration`: `(tenant_id, event_id, registration_id) -> registrations(tenant_id, event_id, id) ON DELETE RESTRICT`
   - `fk_attendance_staff`: `(tenant_id, checked_in_by_user_id) -> tenant_memberships(tenant_id, user_id) ON DELETE RESTRICT`
+  - `fk_attendance_reverser`: `(tenant_id, reversed_by_user_id) -> tenant_memberships(tenant_id, user_id) ON DELETE RESTRICT`
 - **Unique Constraints:**
-  - `uq_attendance_tenant_reg (tenant_id, registration_id)` *(prevents concurrent duplicate check-in via `ON CONFLICT DO NOTHING`)*
+  - `uq_attendance_tenant_reg (tenant_id, registration_id)` *(prevents duplicate check-ins and enforces reversal-is-final for MVP)*
   - `uq_attendance_tenant_event_reg (tenant_id, event_id, registration_id)` *(composite FK target for `certificates`)*
-- **Indexes:** `idx_attendance_event_time (tenant_id, event_id, checked_in_at DESC)`.
+- **Check Invariants:**
+  - `chk_attendance_reversal_fields`: `(reversed_at IS NULL AND reversed_by_user_id IS NULL AND reversal_reason IS NULL) OR (reversed_at IS NOT NULL AND reversed_by_user_id IS NOT NULL AND char_length(btrim(reversal_reason)) >= 1)`
+  - `chk_attendance_reversal_time`: `reversed_at IS NULL OR reversed_at >= checked_in_at`
+- **Indexes:**
+  - `idx_attendance_event_time (tenant_id, event_id, checked_in_at DESC)`
+  - `idx_attendance_active_event_time (tenant_id, event_id, checked_in_at DESC) WHERE reversed_at IS NULL` *(fast active headcount & certificate eligibility scans)*
 
 ---
 

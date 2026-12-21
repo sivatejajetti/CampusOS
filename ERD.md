@@ -211,6 +211,9 @@ erDiagram
         checkin_method method "QR_SCAN | MANUAL"
         varchar note "Nullable"
         timestamptz checked_in_at
+        timestamptz reversed_at "Nullable; NULL=active"
+        uuid reversed_by_user_id FK "Nullable; composite -> tenant_memberships (RESTRICT)"
+        varchar reversal_reason "Nullable; required when reversed"
     }
 
     CERTIFICATES {
@@ -341,6 +344,7 @@ Every tenant-scoped child relation enforces **structural same-tenant and same-ev
 | `registrations` | `(tenant_id, user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Prevents non-tenant students from reserving seats. |
 | `attendance_records` | `(tenant_id, event_id, registration_id)` | `registrations(tenant_id, event_id, id)` | `RESTRICT` | Prevents scanning/checking in a ticket from Event A under Event B or Tenant B. |
 | `attendance_records` | `(tenant_id, checked_in_by_user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Ensures gate staff belong to the tenant. |
+| `attendance_records` | `(tenant_id, reversed_by_user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Ensures staff reversing attendance belong to the tenant; preserves history (soft reversal only). |
 | `certificates` | `(tenant_id, event_id, registration_id)` | `attendance_records(tenant_id, event_id, registration_id)` | `RESTRICT` | Physically enforces `FR-CERT-01`: no certificate without verified attendance for that exact tenant and event. |
 | `certificates` | `(tenant_id, issued_by_user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Ensures issuer belongs to the tenant. |
 | `certificates` | `(tenant_id, revoked_by_user_id)` | `tenant_memberships(tenant_id, user_id)` | `RESTRICT` | Ensures revoker belongs to the tenant. |
@@ -351,4 +355,4 @@ Every tenant-scoped child relation enforces **structural same-tenant and same-ev
 ## 4. Key Schema Separation & Lifecycle Notes
 
 - **Tenant vs. Pre-Tenant Email Separation:** `email_deliveries` stays strictly tenant-scoped (`tenant_id NOT NULL`), while pre-tenant authentication OTP delivery (`EMAIL_VERIFY`, `PASSWORD_RESET`) uses `auth_verifications` + provider `Idempotency-Key` headers.
-- **Checked-In Registration Cancellation Rule:** A `registrations` row with an existing `attendance_records` row cannot be cancelled directly. An authorized organizer must reverse attendance first (`DELETE attendance_records` + decrement `events.checked_in_count`) before cancelling the registration (`status = 'CANCELLED'` + decrement `events.registered_count`), preserving `checked_in_count <= registered_count`.
+- **Attendance Soft Reversal & Checked-In Cancellation Rule:** `attendance_records` rows are never hard-deleted (`DELETE` revoked from `campusos_app`). Reversal sets `reversed_at`, `reversed_by_user_id`, and `reversal_reason`, decrements `events.checked_in_count` once, blocks new certificate issuance, and is final for MVP (`409 ATTENDANCE_REVERSED` on re-scan). Active certificates (`PENDING`/`ISSUED`) must be revoked first (or atomically with reversal by a `CLUB_ADMIN`/`COLLEGE_ADMIN`), preserving `fk_certificates_attendance ON DELETE RESTRICT`. A `registrations` row with active attendance (`reversed_at IS NULL`) cannot be cancelled directly (`409 CHECKED_IN_CANNOT_CANCEL`). All check-in, reversal, and cancellation transactions lock `events FOR UPDATE` then `registrations FOR UPDATE`.

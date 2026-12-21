@@ -112,7 +112,7 @@ Every architectural decision in CampusOS is evaluated against five solo-founder 
   2. *Rotating 30s TOTP QR Only:* Prevents screenshot sharing, but breaks if student opens an emailed QR pass in a basement with weak cell reception or prints a pass.
   3. *Browser Camera Scanner (`html5-qrcode` / `ZXing`) + Server-Signed Static QR (`v1.<regId>.<hmac>`) with Visual Identity Check:* Works in mobile Safari/Chrome in <2s, works from email/PDF/screenshot if student loses connectivity outside, and displays student name/email on organizer screen upon scan to deter buddy-sharing.
 - **Decision:** Use **Mobile Web Camera Scanner + Signed Static QR (`HMAC-SHA256`)** for MVP, adding optional per-event Rotating QR + IndexedDB offline queue in Phase 2.
-- **Consequences & Risks:** Screenshot sharing is theoretically possible if gate volunteers ignore the displayed student name; mitigated visually on scanner UI and upgraded optionally in Phase 2 for high-stakes events.
+- **Consequences & Risks:** Screenshot sharing is theoretically possible if gate volunteers ignore the displayed student name; mitigated visually on scanner UI and upgraded optionally in Phase 2 for high-stakes events. Attendance uses **soft reversal** (`reversed_at`, `reversed_by_user_id`, `reversal_reason`) with `DELETE` revoked from `campusos_app`, keeping `fk_certificates_attendance ON DELETE RESTRICT` intact; reversal is final for MVP (`409 ATTENDANCE_REVERSED`) and all check-in/reversal/cancel mutations serialize on `events FOR UPDATE -> registrations FOR UPDATE`.
 
 ---
 
