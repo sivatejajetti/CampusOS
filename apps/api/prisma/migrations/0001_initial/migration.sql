@@ -64,7 +64,7 @@ CREATE TABLE "tenants" (
     "slug" VARCHAR(64) NOT NULL,
     "name" VARCHAR(160) NOT NULL,
     "logo_storage_key" TEXT,
-    "allowed_domains" TEXT[] DEFAULT ARRAY[]::TEXT[],
+    "allowed_domains" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
     "auto_join_enabled" BOOLEAN NOT NULL DEFAULT true,
     "status" "tenant_status" NOT NULL DEFAULT 'ACTIVE',
     "plan" "tenant_plan" NOT NULL DEFAULT 'PILOT',

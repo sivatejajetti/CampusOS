@@ -5,7 +5,7 @@
 **Source Schema:** [`./schema.prisma`](./schema.prisma)  
 **Companion References:** [`./SCHEMA-NOTES.md`](./SCHEMA-NOTES.md), [`DATABASE-DESIGN.md`](../../../DATABASE-DESIGN.md), [`ERD.md`](../../../ERD.md), [`DATA-DICTIONARY.md`](../../../DATA-DICTIONARY.md), [`TECHNICAL-DECISIONS.md`](../../../TECHNICAL-DECISIONS.md), [`ROADMAP.md`](../../../ROADMAP.md)
 
-> **Important Notice — Duplicate Migration Folder:** An earlier identical draft exists at [`./migrations/0001_initial_schema/migration.sql`](./migrations/0001_initial_schema/migration.sql) (byte-for-byte identical) alongside [`./migrations/MIGRATION-REVIEW.md`](./migrations/MIGRATION-REVIEW.md). **Consolidate to a single initial migration directory before Milestone 0 execution**, otherwise `prisma migrate deploy` would attempt to apply both and fail on duplicate objects (`type "tenant_status" already exists`).
+> **Canonical Migration Status:** Consolidated to [`./migrations/0001_initial/migration.sql`](./migrations/0001_initial/migration.sql) with [`./migrations/migration_lock.toml`](./migrations/migration_lock.toml) preserved. The earlier duplicate `0001_initial_schema/` folder and `migrations/MIGRATION-REVIEW.md` have been removed.
 
 ---
 
@@ -24,13 +24,13 @@
 
 ## 2. Differences Between Prisma SQL and Database Design Documents
 
-1. **`tenants.allowed_domains` missing `NOT NULL`:**
+1. **`tenants.allowed_domains` nullability (Corrected in `0001_initial/migration.sql`):**
    - *Design (`DATA-DICTIONARY.md` §3.1):* `text[] NOT NULL DEFAULT '{}'`.
-   - *Generated SQL:* `"allowed_domains" TEXT[] DEFAULT ARRAY[]::TEXT[]` (nullable, because Prisma omits `NOT NULL` on PostgreSQL scalar array fields by default).
-   - *Action required:* Add `ALTER TABLE "tenants" ALTER COLUMN "allowed_domains" SET NOT NULL;` in the custom SQL follow-up migration.
-2. **`uq_certificates_superseded_by` generated as full unique index:**
+   - *Prisma Diff Default:* Emitted `"allowed_domains" TEXT[] DEFAULT ARRAY[]::TEXT[]` without `NOT NULL`.
+   - *Status:* **Fixed directly** in [`./migrations/0001_initial/migration.sql`](./migrations/0001_initial/migration.sql) as `"allowed_domains" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[]` (empty-array default preserved). No follow-up `ALTER COLUMN` patch is required.
+2. **`uq_certificates_superseded_by` generated as full unique index (Optional Optimization):**
    - *Design (`DATA-DICTIONARY.md` §4.9):* Partial unique index `WHERE superseded_by_id IS NOT NULL`.
-   - *Generated SQL:* Standard unique index `(tenant_id, superseded_by_id)` (functionally equivalent in PostgreSQL because multiple `NULL`s are permitted natively; optionally convert to partial unique index for a smaller footprint).
+   - *Generated SQL:* Standard unique index `(tenant_id, superseded_by_id)` (functionally equivalent in PostgreSQL because multiple `NULL`s are permitted natively; converting to a partial index is listed under **Optional Index Optimizations** below).
 3. **`ON UPDATE CASCADE` on generated foreign keys:**
    - Prisma emits `ON UPDATE CASCADE` on all 35 FKs by default (harmless because UUID PKs and `tenant_id` are immutable, noted here for audit completeness).
 4. **No `package.json` or local `node_modules` yet:**
@@ -56,12 +56,14 @@ Enable both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` with fail
 - [ ] `tenant_invites`, `tenant_memberships`, `clubs`, `club_memberships`, `events`, `event_staff`, `registrations`, `attendance_records`, `certificates`, `outbox_events`, `email_deliveries`, `audit_logs`.
 - Global tables (`tenants`, `users`, `auth_accounts`, `auth_sessions`, `auth_verifications`, `platform_audit_logs`) do **not** enable tenant RLS.
 
-### 3.3 Partial Unique Indexes (Mandatory for Business Correctness)
+### 3.3 Mandatory Partial Unique Indexes
 - [ ] `uq_registrations_active_seat` on `registrations(tenant_id, event_id, user_id) WHERE status = 'CONFIRMED'`
 - [ ] `uq_certificates_active_per_reg` on `certificates(tenant_id, registration_id) WHERE status IN ('PENDING', 'ISSUED')`
-- [ ] *(Optional)* `uq_certificates_superseded_by` converted to `WHERE superseded_by_id IS NOT NULL`
 
-### 3.4 Partial Non-Unique Performance Indexes (12 Indexes)
+### 3.4 Optional Index Optimizations (Not Required for Correctness)
+- [ ] Convert `uq_certificates_superseded_by` on `certificates(tenant_id, superseded_by_id)` to a partial unique index (`WHERE superseded_by_id IS NOT NULL`) for a smaller index footprint.
+
+### 3.5 Mandatory Partial Non-Unique Performance Indexes (12 Indexes)
 - [ ] `idx_users_platform_super_admin` (`users`, `WHERE platform_role = 'SUPER_ADMIN'`)
 - [ ] `idx_auth_verifications_lookup` (`auth_verifications`, `WHERE consumed_at IS NULL`)
 - [ ] `idx_auth_verifications_token_purpose` (`auth_verifications`, `WHERE consumed_at IS NULL`)
@@ -75,8 +77,7 @@ Enable both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` with fail
 - [ ] `idx_outbox_pending_poll` (`outbox_events`, `WHERE status = 'PENDING'`)
 - [ ] `idx_audit_logs_actor` (`audit_logs`, `WHERE actor_user_id IS NOT NULL`)
 
-### 3.5 `CHECK` Constraints & Column Patch (36 Items)
-- [ ] `tenants.allowed_domains` — `SET NOT NULL`
+### 3.6 Mandatory `CHECK` Constraints (35 Constraints)
 - [ ] `tenants` — `chk_tenants_slug` (regex + reserved slug blocklist)
 - [ ] `users` — `chk_users_email_norm`, `chk_users_full_name`
 - [ ] `auth_accounts` — `chk_auth_accounts_credential_pw`
@@ -93,7 +94,7 @@ Enable both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` with fail
 
 *(Exact expressions are listed in [`./SCHEMA-NOTES.md`](./SCHEMA-NOTES.md) §4 and [`DATA-DICTIONARY.md`](../../../DATA-DICTIONARY.md) §3–§4.)*
 
-### 3.6 `SECURITY DEFINER` Functions (4 Functions)
+### 3.7 Mandatory `SECURITY DEFINER` Functions (4 Functions)
 Pending provider role validation; all owned by `campusos_definer` (`NOLOGIN`, `NOSUPERUSER`, `BYPASSRLS`), pinned with `SET search_path = pg_catalog, public`, schema-qualified `public.*` table references, static parameterized SQL, `REVOKE ALL FROM PUBLIC`, and `GRANT EXECUTE ... TO campusos_app`:
 - [ ] `verify_certificate_by_code(p_code text)`
 - [ ] `resolve_tenant_invite_by_token(p_token_hash text)`
