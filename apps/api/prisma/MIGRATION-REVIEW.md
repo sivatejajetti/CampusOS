@@ -56,43 +56,47 @@ Enable both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` with fail
 - [ ] `tenant_invites`, `tenant_memberships`, `clubs`, `club_memberships`, `events`, `event_staff`, `registrations`, `attendance_records`, `certificates`, `outbox_events`, `email_deliveries`, `audit_logs`.
 - Global tables (`tenants`, `users`, `auth_accounts`, `auth_sessions`, `auth_verifications`, `platform_audit_logs`) do **not** enable tenant RLS.
 
-### 3.3 Mandatory Partial Unique Indexes
-- [ ] `uq_registrations_active_seat` on `registrations(tenant_id, event_id, user_id) WHERE status = 'CONFIRMED'`
-- [ ] `uq_certificates_active_per_reg` on `certificates(tenant_id, registration_id) WHERE status IN ('PENDING', 'ISSUED')`
+### 3.3 Mandatory Partial Unique Indexes (2 Indexes — Drafted in `0002_custom_constraints_indexes`)
+Drafted in [`./migrations/0002_custom_constraints_indexes/migration.sql`](./migrations/0002_custom_constraints_indexes/migration.sql) (statically verified only; not yet executed against PostgreSQL):
+- [x] `uq_registrations_active_seat` on `registrations(tenant_id, event_id, user_id) WHERE status = 'CONFIRMED'::"registration_status"`
+- [x] `uq_certificates_active_per_reg` on `certificates(tenant_id, registration_id) WHERE status IN ('PENDING'::"certificate_status", 'ISSUED'::"certificate_status")`
 
 ### 3.4 Optional Index Optimizations (Not Required for Correctness)
-- [ ] Convert `uq_certificates_superseded_by` on `certificates(tenant_id, superseded_by_id)` to a partial unique index (`WHERE superseded_by_id IS NOT NULL`) for a smaller index footprint.
+- [ ] Convert `uq_certificates_superseded_by` on `certificates(tenant_id, superseded_by_id)` to a partial unique index (`WHERE superseded_by_id IS NOT NULL`) for a smaller index footprint. *(Excluded from `0002_custom_constraints_indexes/migration.sql`; already exists as a full unique index in `0001_initial/migration.sql`.)*
 
-### 3.5 Mandatory Partial Non-Unique Performance Indexes (12 Indexes)
-- [ ] `idx_users_platform_super_admin` (`users`, `WHERE platform_role = 'SUPER_ADMIN'`)
-- [ ] `idx_auth_verifications_lookup` (`auth_verifications`, `WHERE consumed_at IS NULL`)
-- [ ] `idx_auth_verifications_token_purpose` (`auth_verifications`, `WHERE consumed_at IS NULL`)
-- [ ] `idx_platform_audit_tenant` (`platform_audit_logs`, `WHERE target_tenant_id IS NOT NULL`)
-- [ ] `idx_platform_audit_actor` (`platform_audit_logs`, `WHERE actor_user_id IS NOT NULL`)
-- [ ] `idx_tenant_invites_active` (`tenant_invites`, `WHERE revoked_at IS NULL`)
-- [ ] `idx_club_memberships_user_active` (`club_memberships`, `WHERE status = 'ACTIVE'`)
-- [ ] `idx_events_discovery` (`events`, `WHERE status = 'PUBLISHED'`)
-- [ ] `idx_events_category` (`events`, `WHERE status = 'PUBLISHED'`)
-- [ ] `idx_attendance_active_event_time` (`attendance_records`, `WHERE reversed_at IS NULL`)
-- [ ] `idx_outbox_pending_poll` (`outbox_events`, `WHERE status = 'PENDING'`)
-- [ ] `idx_audit_logs_actor` (`audit_logs`, `WHERE actor_user_id IS NOT NULL`)
+### 3.5 Mandatory Partial Non-Unique Performance Indexes (12 Indexes — Drafted in `0002_custom_constraints_indexes`)
+Drafted in [`./migrations/0002_custom_constraints_indexes/migration.sql`](./migrations/0002_custom_constraints_indexes/migration.sql) (statically verified only; not yet executed against PostgreSQL):
+- [x] `idx_users_platform_super_admin` (`users`, `WHERE "platform_role" = 'SUPER_ADMIN'::"platform_role"`)
+- [x] `idx_auth_verifications_lookup` (`auth_verifications`, `WHERE "consumed_at" IS NULL`)
+- [x] `idx_auth_verifications_token_purpose` (`auth_verifications`, `WHERE "consumed_at" IS NULL`)
+- [x] `idx_platform_audit_tenant` (`platform_audit_logs`, `WHERE "target_tenant_id" IS NOT NULL`)
+- [x] `idx_platform_audit_actor` (`platform_audit_logs`, `WHERE "actor_user_id" IS NOT NULL`)
+- [x] `idx_tenant_invites_active` (`tenant_invites`, `WHERE "revoked_at" IS NULL`)
+- [x] `idx_club_memberships_user_active` (`club_memberships`, `WHERE "status" = 'ACTIVE'::"club_membership_status"`)
+- [x] `idx_events_discovery` (`events`, `WHERE "status" = 'PUBLISHED'::"event_status"`)
+- [x] `idx_events_category` (`events`, `WHERE "status" = 'PUBLISHED'::"event_status"`)
+- [x] `idx_attendance_active_event_time` (`attendance_records`, `WHERE "reversed_at" IS NULL`)
+- [x] `idx_outbox_pending_poll` (`outbox_events`, `WHERE "status" = 'PENDING'::"outbox_status"`)
+- [x] `idx_audit_logs_actor` (`audit_logs`, `WHERE "actor_user_id" IS NOT NULL`)
 
-### 3.6 Mandatory `CHECK` Constraints (35 Constraints)
-- [ ] `tenants` — `chk_tenants_slug` (regex + reserved slug blocklist)
-- [ ] `users` — `chk_users_email_norm`, `chk_users_full_name`
-- [ ] `auth_accounts` — `chk_auth_accounts_credential_pw`
-- [ ] `auth_sessions` — `chk_auth_sessions_expiry`
-- [ ] `auth_verifications` — `chk_auth_verifications_expiry`
-- [ ] `tenant_invites` — `chk_tenant_invites_email`, `chk_tenant_invites_admin_email`, `chk_tenant_invites_max_uses`, `chk_tenant_invites_use_bounds`, `chk_tenant_invites_expiry`
-- [ ] `clubs` — `chk_clubs_slug`, `chk_clubs_name`, `chk_clubs_contact_email`
-- [ ] `events` — `chk_events_slug`, `chk_events_title`, `chk_events_capacity_positive`, `chk_events_registered_bounds`, `chk_events_checked_in_bounds`, `chk_events_time_order`, `chk_events_reg_window`, `chk_events_location_present`
-- [ ] `registrations` — `chk_registrations_cancelled_at`
-- [ ] `attendance_records` — `chk_attendance_reversal_fields`, `chk_attendance_reversal_time`
-- [ ] `certificates` — `chk_cert_verification_code_fmt`, `chk_cert_issued_fields`, `chk_cert_revoked_fields`, `chk_cert_failed_fields`, `chk_cert_superseded_valid`
-- [ ] `outbox_events` — `chk_outbox_aggregate_type`, `chk_outbox_attempts`, `chk_outbox_dispatched_at`
-- [ ] `email_deliveries` — `chk_email_deliveries_recipient`, `chk_email_deliveries_attempts`, `chk_email_deliveries_sent_at`
+### 3.6 Mandatory `CHECK` Constraints (36 Constraints — Drafted in `0002_custom_constraints_indexes`)
+> **Count Correction:** This heading previously read `(35 Constraints)`. The canonical count across `DATA-DICTIONARY.md` §3–§4, `SCHEMA-NOTES.md` §4, and the table-by-table list below is **36 constraints** (`6` global + `30` tenant-scoped). All **36** are drafted in [`./migrations/0002_custom_constraints_indexes/migration.sql`](./migrations/0002_custom_constraints_indexes/migration.sql) (statically verified only; not yet executed against PostgreSQL).
 
-*(Exact expressions are listed in [`./SCHEMA-NOTES.md`](./SCHEMA-NOTES.md) §4 and [`DATA-DICTIONARY.md`](../../../DATA-DICTIONARY.md) §3–§4.)*
+- [x] `tenants` (1) — `chk_tenants_slug` (regex + reserved slug blocklist)
+- [x] `users` (2) — `chk_users_email_norm`, `chk_users_full_name`
+- [x] `auth_accounts` (1) — `chk_auth_accounts_credential_pw`
+- [x] `auth_sessions` (1) — `chk_auth_sessions_expiry`
+- [x] `auth_verifications` (1) — `chk_auth_verifications_expiry`
+- [x] `tenant_invites` (5) — `chk_tenant_invites_email`, `chk_tenant_invites_admin_email`, `chk_tenant_invites_max_uses`, `chk_tenant_invites_use_bounds`, `chk_tenant_invites_expiry`
+- [x] `clubs` (3) — `chk_clubs_slug`, `chk_clubs_name`, `chk_clubs_contact_email`
+- [x] `events` (8) — `chk_events_slug`, `chk_events_title`, `chk_events_capacity_positive`, `chk_events_registered_bounds`, `chk_events_checked_in_bounds`, `chk_events_time_order`, `chk_events_reg_window`, `chk_events_location_present`
+- [x] `registrations` (1) — `chk_registrations_cancelled_at`
+- [x] `attendance_records` (2) — `chk_attendance_reversal_fields`, `chk_attendance_reversal_time`
+- [x] `certificates` (5) — `chk_cert_verification_code_fmt`, `chk_cert_issued_fields`, `chk_cert_revoked_fields`, `chk_cert_failed_fields`, `chk_cert_superseded_valid`
+- [x] `outbox_events` (3) — `chk_outbox_aggregate_type`, `chk_outbox_attempts`, `chk_outbox_dispatched_at`
+- [x] `email_deliveries` (3) — `chk_email_deliveries_recipient`, `chk_email_deliveries_attempts`, `chk_email_deliveries_sent_at`
+
+*(Exact expressions match [`./SCHEMA-NOTES.md`](./SCHEMA-NOTES.md) §4 and [`DATA-DICTIONARY.md`](../../../DATA-DICTIONARY.md) §3–§4.)*
 
 ### 3.7 Mandatory `SECURITY DEFINER` Functions (4 Functions)
 Pending provider role validation; all owned by `campusos_definer` (`NOLOGIN`, `NOSUPERUSER`, `BYPASSRLS`), pinned with `SET search_path = pg_catalog, public`, schema-qualified `public.*` table references, static parameterized SQL, `REVOKE ALL FROM PUBLIC`, and `GRANT EXECUTE ... TO campusos_app`:
@@ -102,3 +106,21 @@ Pending provider role validation; all owned by `campusos_definer` (`NOLOGIN`, `N
 - [ ] `mark_outbox_dispatched(p_id uuid, p_error text DEFAULT NULL)`
 
 *(Cross-table trigger on `certificates` for `attendance_records.reversed_at` remains deliberately omitted in MVP per `DATABASE-DESIGN.md` §7.1.)*
+
+---
+
+## 4. Custom Migration Verification Status (`0002_custom_constraints_indexes`)
+
+| Category | Drafted? | Static Verification | Runtime PostgreSQL Execution |
+| :--- | :---: | :---: | :---: |
+| Mandatory `CHECK` constraints (**36**) | Yes | Verified | **Not executed** (no DB connected) |
+| Mandatory partial unique indexes (**2**) | Yes | Verified | **Not executed** (no DB connected) |
+| Mandatory partial non-unique indexes (**12**) | Yes | Verified | **Not executed** (no DB connected) |
+| Optional `uq_certificates_superseded_by` conversion | Excluded | N/A | N/A |
+| Roles & least-privilege grants | No | Pending provider validation | Not executed |
+| RLS & `FORCE ROW LEVEL SECURITY` (12 tables) | No | Pending follow-up migration | Not executed |
+| `SECURITY DEFINER` functions (4) | No | Pending provider validation | Not executed |
+
+> **Offline Confirmation:** No PostgreSQL server was connected, no database was created or provisioned, and no migration (`0001_initial` or `0002_custom_constraints_indexes`) was executed. All verification above is static only.
+>
+> **Unresolved Discrepancy Recorded:** `MIGRATION-REVIEW.md` §3.6 previously labeled the `CHECK` constraint count as **35** in its heading while enumerating **36** constraints matching `DATA-DICTIONARY.md` §3–§4 and `SCHEMA-NOTES.md` §4. Corrected to **36**. No other conflicts exist between the source documents and `0001_initial/migration.sql`.
