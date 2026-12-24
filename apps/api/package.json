@@ -7,13 +7,16 @@
     "build": "nest build",
     "start": "node dist/main.js",
     "lint": "eslint src",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prisma:generate": "prisma generate",
+    "prisma:validate": "prisma validate"
   },
   "dependencies": {
     "@campusos/contracts": "workspace:*",
     "@nestjs/common": "^11.1.0",
     "@nestjs/core": "^11.1.0",
     "@nestjs/platform-express": "^11.1.0",
+    "@prisma/client": "6.19.3",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2"
   },
@@ -23,6 +26,7 @@
     "@types/express": "^5.0.1",
     "@types/node": "^22.15.17",
     "eslint": "^9.25.0",
+    "prisma": "6.19.3",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.31.1"
   }

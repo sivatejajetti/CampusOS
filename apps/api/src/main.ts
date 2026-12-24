@@ -12,6 +12,8 @@ async function bootstrap(): Promise<void> {
     credentials: true,
   });
 
+  app.enableShutdownHooks();
+
   await app.listen(port);
 }
 
